@@ -32,6 +32,9 @@ const MASK_CHAR: char = '•';
 const UNDO_LIMIT: usize = 200;
 /// Consecutive typing within this window is undone as one step.
 const UNDO_COALESCE: Duration = Duration::from_millis(1000);
+/// Window after an IME composition ends during which a trailing Enter/Esc
+/// from the OS or IME must not submit a message or abort a run.
+const IME_COMMIT_GUARD: Duration = Duration::from_millis(80);
 
 actions!(
     text_input,
@@ -324,6 +327,9 @@ pub struct TextInput {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
+    /// When the last active IME composition committed or cleared, to swallow a
+    /// trailing Enter/Esc that some IMEs emit right after committing.
+    ime_committed_at: Option<Instant>,
     last_layout: Option<TextLayout>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
@@ -369,6 +375,7 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
+            ime_committed_at: None,
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
@@ -644,6 +651,16 @@ impl TextInput {
         self.selected_range
             .is_empty()
             .then_some(self.selected_range.start)
+    }
+
+    /// True while an IME composition is active or has just committed within
+    /// `IME_COMMIT_GUARD`, so Enter/Esc from the IME never submits or aborts.
+    pub fn is_ime_composing_or_just_committed(&self) -> bool {
+        ime_guards_submit(
+            self.marked_range.is_some(),
+            self.ime_committed_at,
+            Instant::now(),
+        )
     }
 
     /// Replaces `range` of `text()` and puts the cursor after the new text.
@@ -1116,6 +1133,9 @@ impl TextInput {
     }
 
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_ime_composing_or_just_committed() {
+            return;
+        }
         if self.single_line {
             // A one-line field's parent may use Shift+Enter (find: previous match).
             cx.propagate();
@@ -1265,16 +1285,7 @@ impl TextInput {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-        for character in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += character.len_utf16();
-            utf8_offset += character.len_utf8();
-        }
-        utf8_offset
+        offset_from_utf16_in(&self.content, offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -1334,8 +1345,11 @@ impl EntityInputHandler for TextInput {
             .map(|range| self.range_to_utf16(range))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.marked_range = None;
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.take().is_some() {
+            self.ime_committed_at = Some(Instant::now());
+            cx.notify();
+        }
     }
 
     fn replace_text_in_range(
@@ -1347,6 +1361,7 @@ impl EntityInputHandler for TextInput {
     ) {
         // Typing by the user ends any streaming plugin insertion.
         self.plugin_insertion = None;
+        let had_marked = self.marked_range.is_some();
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -1359,6 +1374,9 @@ impl EntityInputHandler for TextInput {
             EditKind::Typing
         });
         self.replace(range, &new_text);
+        if had_marked {
+            self.ime_committed_at = Some(Instant::now());
+        }
         self.goal_x = None;
         cx.notify();
     }
@@ -1373,6 +1391,7 @@ impl EntityInputHandler for TextInput {
     ) {
         // Typing by the user ends any streaming plugin insertion.
         self.plugin_insertion = None;
+        let had_marked = self.marked_range.is_some();
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -1390,9 +1409,13 @@ impl EntityInputHandler for TextInput {
         .into();
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
+        if had_marked && self.marked_range.is_none() {
+            self.ime_committed_at = Some(Instant::now());
+        }
+        // `new_selected_range_utf16` is relative to `new_text`, not `self.content`.
         let selection = new_selected_range_utf16
             .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
+            .map(|range_utf16| range_from_utf16_in(new_text, range_utf16))
             .map(|new_range| new_range.start + range.start..new_range.end + range.start)
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.select_range(selection, false);
@@ -1904,6 +1927,13 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_to_document_start))
             .on_action(cx.listener(Self::select_to_document_end))
             .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(|this, _: &crate::chat::Submit, _, cx| {
+                // Swallow Enter while an IME candidate window is active or just
+                // committed so no parent (chat, rename, search, forms) submits early.
+                if !this.is_ime_composing_or_just_committed() {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
@@ -1963,6 +1993,28 @@ fn next_boundary_with_atomics(text: &str, offset: usize, atomics: &[Range<usize>
         .graphemes(true)
         .next()
         .map_or(text.len(), |grapheme| offset + grapheme.len())
+}
+
+fn offset_from_utf16_in(text: &str, offset: usize) -> usize {
+    let mut utf8_offset = 0;
+    let mut utf16_count = 0;
+    for character in text.chars() {
+        if utf16_count >= offset {
+            break;
+        }
+        utf16_count += character.len_utf16();
+        utf8_offset += character.len_utf8();
+    }
+    utf8_offset
+}
+
+fn range_from_utf16_in(text: &str, range_utf16: &Range<usize>) -> Range<usize> {
+    offset_from_utf16_in(text, range_utf16.start)..offset_from_utf16_in(text, range_utf16.end)
+}
+
+fn ime_guards_submit(has_marked: bool, committed_at: Option<Instant>, now: Instant) -> bool {
+    has_marked
+        || committed_at.is_some_and(|at| now.saturating_duration_since(at) < IME_COMMIT_GUARD)
 }
 
 fn previous_word_start(text: &str, offset: usize) -> usize {
@@ -2060,5 +2112,25 @@ mod tests {
             next_boundary_with_atomics(text, second.start, &atomics),
             second.end
         );
+    }
+
+    #[test]
+    fn ime_preedit_selection_uses_new_text_utf16_offsets_and_guards_submit() {
+        // UTF-16 offset 2 inside ASCII preedit "nihao" is byte 2, even when
+        // Chinese text precedes the preedit in the field.
+        assert_eq!(range_from_utf16_in("nihao", &(2..2)), 2..2);
+        // Surrogate-pair emoji takes 2 UTF-16 units and 4 UTF-8 bytes.
+        assert_eq!(range_from_utf16_in("🙂a", &(2..3)), 4..5);
+
+        let now = Instant::now();
+        assert!(ime_guards_submit(true, None, now));
+        assert!(ime_guards_submit(false, Some(now), now));
+        assert!(ime_guards_submit(
+            false,
+            Some(now),
+            now + Duration::from_millis(30)
+        ));
+        assert!(!ime_guards_submit(false, Some(now), now + IME_COMMIT_GUARD));
+        assert!(!ime_guards_submit(false, None, now));
     }
 }

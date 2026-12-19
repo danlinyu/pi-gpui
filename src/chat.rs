@@ -1237,6 +1237,9 @@ impl ChatView {
     }
 
     fn cancel_run(&mut self, _: &CancelRun, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.read(cx).is_ime_composing_or_just_committed() {
+            return;
+        }
         if self
             .selection
             .update(cx, TextSelection::dismiss_markdown_menu)
@@ -1855,7 +1858,6 @@ impl ChatView {
     fn slash_dismiss(&mut self, _: &SlashDismiss, _: &mut Window, cx: &mut Context<Self>) {
         if !self.slash_matches(cx).is_empty() {
             self.slash_dismissed = Some(self.composer.read(cx).text());
-            self.composer
             self.sync_composer_vertical_passthrough(cx);
             cx.notify();
             return;
