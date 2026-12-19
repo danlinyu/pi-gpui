@@ -1407,7 +1407,7 @@ impl ChatView {
                             links.push(link);
                         }
                     }
-                    let text = content_text(result);
+                    let text = tool_result_text(name, result);
                     // Live output shows its newest lines; a finished bash
                     // too, since the end (errors, exit code) matters most.
                     *output = if !finished || is_shell(name) {
@@ -3219,6 +3219,12 @@ impl ChatView {
                             }),
                     )
                     .when(open, |this| {
+                        let spans = tool_output_spans(name, detail, output, &colors);
+                        let base_color = if spans.is_empty() {
+                            Color::Muted
+                        } else {
+                            Color::Default
+                        };
                         this.child(
                             div()
                                 .px(px(8.))
@@ -3231,8 +3237,9 @@ impl ChatView {
                                         SharedString::from(output.clone()),
                                         &self.selection,
                                     )
+                                    .spans(spans)
                                     .size(LabelSize::XSmall)
-                                    .color(Color::Muted)
+                                    .color(base_color)
                                     .monospace(),
                                 )
                                 .when(!images.is_empty(), |this| {
@@ -4360,7 +4367,7 @@ fn history_rows(messages: &[Value], link_rules: &[SessionLinkRule]) -> Vec<Row> 
                             links.push(link);
                         }
                     }
-                    let text = content_text(message);
+                    let text = tool_result_text(name, message);
                     *output = if is_shell(name) {
                         tail_lines(&text)
                     } else {
@@ -4663,6 +4670,95 @@ fn content_text(result: &Value) -> String {
         .join("\n")
 }
 
+/// Text shown for a tool call result: includes `details.diff` (or `details.patch`)
+/// for `edit` results when not already present in `content`.
+fn tool_result_text(name: &str, result: &Value) -> String {
+    let text = content_text(result);
+    if name == "edit"
+        && let Some(diff) = result["details"]["diff"]
+            .as_str()
+            .or_else(|| result["details"]["patch"].as_str())
+            .filter(|diff| !diff.trim().is_empty())
+        && !text.contains(diff)
+    {
+        if text.is_empty() {
+            return diff.to_string();
+        }
+        return format!("{text}\n{diff}");
+    }
+    text
+}
+
+/// Language token inferred from a file-oriented tool's detail string (e.g.
+/// `src/chat.rs` or `src/chat.rs:10-40`).
+fn tool_output_language(detail: &str) -> Option<&str> {
+    let token = detail.split_whitespace().next()?;
+    let trimmed = token.trim_matches(['"', '\'']);
+    let without_lines = match trimmed.rsplit_once(':') {
+        Some((head, tail))
+            if !head.is_empty()
+                && tail
+                    .chars()
+                    .all(|character| character.is_ascii_digit() || character == '-') =>
+        {
+            head
+        }
+        _ => trimmed,
+    };
+    let path = Path::new(without_lines);
+    if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
+        return Some(extension);
+    }
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some("Makefile" | "GNUmakefile") => Some("makefile"),
+        Some("Dockerfile") => Some("dockerfile"),
+        _ => None,
+    }
+}
+
+/// Syntax or diff highlights for a tool call's output preview.
+fn tool_output_spans(
+    name: &str,
+    detail: &str,
+    output: &str,
+    colors: &crate::ui::ThemeColors,
+) -> Vec<(std::ops::Range<usize>, crate::selectable::SpanStyle)> {
+    if crate::highlight::looks_like_diff(output, name == "edit") {
+        return crate::highlight::highlight_diff(output, colors)
+            .into_iter()
+            .map(|(range, color, background)| {
+                (
+                    range,
+                    crate::selectable::SpanStyle {
+                        color: Some(color),
+                        background,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+    }
+    if matches!(name, "read" | "write")
+        && let Some(language) = tool_output_language(detail)
+        && let Some(highlights) =
+            crate::highlight::highlight(output, Some(language), &colors.syntax)
+    {
+        return highlights
+            .iter()
+            .map(|(range, color)| {
+                (
+                    range.clone(),
+                    crate::selectable::SpanStyle {
+                        color: Some(*color),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
 fn tool_detail(args: &Value) -> String {
     const PREFERRED_KEYS: [&str; 7] = [
         "command",
@@ -4901,5 +4997,30 @@ mod tests {
             tool_detail(&json!({ "path": "src/main.rs" })),
             "src/main.rs"
         );
+    }
+
+    #[test]
+    fn tool_outputs_detect_languages_and_edit_diffs() {
+        assert_eq!(tool_output_language("src/chat.rs"), Some("rs"));
+        assert_eq!(tool_output_language("src/chat.rs:10-40"), Some("rs"));
+        assert_eq!(tool_output_language("Cargo.toml"), Some("toml"));
+        assert_eq!(tool_output_language("Makefile"), Some("makefile"));
+        assert_eq!(tool_output_language("README"), None);
+
+        let edit_result = json!({
+            "content": [{ "type": "text", "text": "Successfully replaced text in src/a.rs." }],
+            "details": { "diff": "-1 old\n+1 new" }
+        });
+        let text = tool_result_text("edit", &edit_result);
+        assert_eq!(
+            text,
+            "Successfully replaced text in src/a.rs.\n-1 old\n+1 new"
+        );
+
+        let colors = crate::ui::Theme::ayu_dark().colors;
+        let diff_spans = tool_output_spans("edit", "src/a.rs", &text, &colors);
+        assert_eq!(diff_spans.len(), 2);
+        let code_spans = tool_output_spans("read", "src/a.rs", "fn main() {}\n", &colors);
+        assert!(!code_spans.is_empty());
     }
 }

@@ -223,10 +223,11 @@ impl ChatView {
             let font = crate::settings::Settings::get(cx)
                 .buffer_font_family
                 .clone();
+            let is_diff = crate::highlight::looks_like_diff(&log.text, name == "edit");
             let scrollbar = Scrollbar::new("log-scrollbar", viewer.list.clone());
             let lines = list(
                 viewer.list.clone(),
-                cx.processor(move |this, index: usize, _, _| {
+                cx.processor(move |this, index: usize, _, cx| {
                     let Some(line) = this
                         .log_viewer
                         .as_ref()
@@ -234,18 +235,35 @@ impl ChatView {
                     else {
                         return div().into_any_element();
                     };
+                    let diff_style = is_diff
+                        .then(|| crate::highlight::diff_line_style(line, &cx.theme().colors))
+                        .flatten();
+                    let text = if line.is_empty() {
+                        SharedString::new_static(" ")
+                    } else {
+                        line.clone()
+                    };
+                    let spans = diff_style
+                        .map(|(color, _)| {
+                            vec![(
+                                0..text.len(),
+                                crate::selectable::SpanStyle {
+                                    color: Some(color),
+                                    ..Default::default()
+                                },
+                            )]
+                        })
+                        .unwrap_or_default();
                     div()
                         .px(px(14.))
+                        .when_some(diff_style.and_then(|(_, bg)| bg), |this, bg| this.bg(bg))
                         .child(
                             SelectableText::new(
                                 SharedString::from(format!("log:{row}:{index}")),
-                                if line.is_empty() {
-                                    SharedString::new_static(" ")
-                                } else {
-                                    line.clone()
-                                },
+                                text,
                                 &this.selection,
                             )
+                            .spans(spans)
                             .size(LabelSize::XSmall)
                             .monospace(),
                         )
