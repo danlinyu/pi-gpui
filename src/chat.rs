@@ -65,6 +65,8 @@ actions!(
         SlashDown,
         SlashComplete,
         SlashDismiss,
+        HistoryUp,
+        HistoryDown,
         DialogUp,
         DialogDown,
         DialogConfirm,
@@ -81,6 +83,7 @@ const KEY_CONTEXT: &str = "Chat";
 const MODEL_PICKER_CONTEXT: &str = "ModelPicker";
 const TREE_CONTEXT: &str = "SessionTree";
 const SLASH_CONTEXT: &str = "SlashMenu";
+const HISTORY_CONTEXT: &str = "ComposerHistory";
 /// What the message field says while it is empty.
 fn composer_placeholder() -> String {
     t!("chat-message-placeholder")
@@ -154,6 +157,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SlashDown, Some(SLASH_CONTEXT)),
         KeyBinding::new("tab", SlashComplete, Some(SLASH_CONTEXT)),
         KeyBinding::new("escape", SlashDismiss, Some(SLASH_CONTEXT)),
+        KeyBinding::new("up", HistoryUp, Some(HISTORY_CONTEXT)),
+        KeyBinding::new("down", HistoryDown, Some(HISTORY_CONTEXT)),
         KeyBinding::new("up", DialogUp, Some(dialog::DIALOG_CONTEXT)),
         KeyBinding::new("down", DialogDown, Some(dialog::DIALOG_CONTEXT)),
         KeyBinding::new("enter", DialogConfirm, Some(dialog::DIALOG_CONTEXT)),
@@ -526,6 +531,11 @@ pub struct ChatView {
     mention_dismissed: Option<SharedString>,
     mention_scroll: ScrollHandle,
     _mention_task: Task<()>,
+    /// Position while stepping through previous user messages with Up/Down.
+    history_index: Option<usize>,
+    /// Exact composer text placed by history navigation; any edit or cursor
+    /// move off the end leaves history mode so user edits are never overwritten.
+    history_recalled: Option<SharedString>,
     compacting: bool,
     tree: Option<TreeView>,
     /// The full output of one tool call (the row's log button).
@@ -614,13 +624,23 @@ impl ChatView {
         let composer_subscription = cx.observe(&composer, |this, composer, cx| {
             this.slash_highlight = 0;
             this.mention_highlight = 0;
+            if this.history_index.is_some() {
+                let state = composer.read(cx);
+                let text = state.text();
+                let at_end = state.cursor() == Some(text.len());
+                if !at_end || this.history_recalled.as_ref() != Some(&text) {
+                    this.history_index = None;
+                    this.history_recalled = None;
+                }
+            }
             if this.slash_matches(cx).is_empty() && this.mention_token(cx).is_some() {
                 this.ensure_mention_index(cx);
             }
-            let menu_open =
-                !this.slash_matches(cx).is_empty() || !this.mention_matches(cx).is_empty();
+            let passthrough = !this.slash_matches(cx).is_empty()
+                || !this.mention_matches(cx).is_empty()
+                || this.history_passthrough(cx);
             composer.update(cx, |composer, _| {
-                composer.set_vertical_passthrough(menu_open)
+                composer.set_vertical_passthrough(passthrough)
             });
             cx.notify();
         });
@@ -702,6 +722,8 @@ impl ChatView {
             mention_dismissed: None,
             mention_scroll: ScrollHandle::new(),
             _mention_task: Task::ready(()),
+            history_index: None,
+            history_recalled: None,
             compacting: false,
             tree: None,
             log_viewer: None,
@@ -1066,6 +1088,8 @@ impl ChatView {
         self.tree = None;
         self.log_viewer = None;
         self.model_picker = None;
+        self.history_index = None;
+        self.history_recalled = None;
         self.rows.clear();
         self.tool_rows.clear();
         self.active_assistant = None;
@@ -1197,6 +1221,8 @@ impl ChatView {
                         .collect(),
                 });
                 self.pending_prompt = true;
+                self.history_index = None;
+                self.history_recalled = None;
                 self.composer.update(cx, |composer, cx| composer.clear(cx));
                 // Sending is an explicit "show me the latest": re-enter follow mode.
                 self.list_state.reset(self.rows.len());
@@ -1575,6 +1601,7 @@ impl ChatView {
                 self.rows = rows;
                 self.needs_list_reset = true;
                 self.history_loaded = true;
+                self.sync_composer_vertical_passthrough(cx);
                 self.request_stats();
             }
             "get_available_models" => {
@@ -1774,7 +1801,7 @@ impl ChatView {
     /// text, and the commands it matches: any command at the start of the
     /// message, skills anywhere after.
     fn slash_typed(&self, cx: &App) -> Option<(std::ops::Range<usize>, Vec<usize>)> {
-        if self.tree.is_some() || self.model_picker.is_some() {
+        if self.tree.is_some() || self.model_picker.is_some() || self.history_index.is_some() {
             return None;
         }
         let composer = self.composer.read(cx);
@@ -1829,23 +1856,88 @@ impl ChatView {
         if !self.slash_matches(cx).is_empty() {
             self.slash_dismissed = Some(self.composer.read(cx).text());
             self.composer
-                .update(cx, |composer, _| composer.set_vertical_passthrough(false));
+            self.sync_composer_vertical_passthrough(cx);
             cx.notify();
             return;
         }
         if !self.mention_matches(cx).is_empty() || self.mention_loading_visible(cx) {
             self.mention_dismissed = Some(self.composer.read(cx).text());
-            self.composer
-                .update(cx, |composer, _| composer.set_vertical_passthrough(false));
+            self.sync_composer_vertical_passthrough(cx);
             cx.notify();
             return;
         }
         cx.propagate();
     }
 
+    fn has_prompt_history(&self) -> bool {
+        self.rows.iter().any(|row| match row {
+            Row::User { text, .. } => !sessions::typed_text(text).trim().is_empty(),
+            _ => false,
+        })
+    }
+
+    fn history_passthrough(&self, cx: &App) -> bool {
+        if self.tree.is_some() || self.model_picker.is_some() || self.dialog.is_some() {
+            return false;
+        }
+        if self.history_index.is_some() {
+            return true;
+        }
+        self.composer.read(cx).text().is_empty() && self.has_prompt_history()
+    }
+
+    fn sync_composer_vertical_passthrough(&mut self, cx: &mut Context<Self>) {
+        let passthrough = !self.slash_matches(cx).is_empty()
+            || !self.mention_matches(cx).is_empty()
+            || self.history_passthrough(cx);
+        self.composer.update(cx, |composer, _| {
+            composer.set_vertical_passthrough(passthrough)
+        });
+    }
+
+    fn history_up(&mut self, _: &HistoryUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_prompt_history(-1, cx);
+    }
+
+    fn history_down(&mut self, _: &HistoryDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_prompt_history(1, cx);
+    }
+
+    fn step_prompt_history(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if !self.slash_matches(cx).is_empty()
+            || !self.mention_matches(cx).is_empty()
+            || self.tree.is_some()
+            || self.model_picker.is_some()
+            || self.dialog.is_some()
+        {
+            cx.propagate();
+            return;
+        }
+        let entries = collect_prompt_history(&self.rows);
+        let next = step_history_index(self.history_index, entries.len(), delta);
+        if next == self.history_index {
+            return;
+        }
+        self.history_index = next;
+        match next {
+            Some(index) => {
+                let normalized: SharedString = entries[index].replace("\r\n", "\n").into();
+                self.history_recalled = Some(normalized.clone());
+                self.composer
+                    .update(cx, |composer, cx| composer.set_text(normalized, cx));
+            }
+            None => {
+                self.history_recalled = None;
+                self.composer.update(cx, |composer, cx| composer.clear(cx));
+            }
+        }
+        self.sync_composer_vertical_passthrough(cx);
+        cx.notify();
+    }
+
     /// The `@query` being typed at the cursor, as its range and query string.
     pub(super) fn mention_token(&self, cx: &App) -> Option<(std::ops::Range<usize>, String)> {
-        if self.tree.is_some() || self.model_picker.is_some() {
+        if self.tree.is_some() || self.model_picker.is_some() || self.history_index.is_some() {
             return None;
         }
         let composer = self.composer.read(cx);
@@ -1907,11 +1999,7 @@ impl ChatView {
                 if was_loading {
                     this.mention_highlight = 0;
                 }
-                let menu_open =
-                    !this.slash_matches(cx).is_empty() || !this.mention_matches(cx).is_empty();
-                this.composer.update(cx, |composer, _| {
-                    composer.set_vertical_passthrough(menu_open)
-                });
+                this.sync_composer_vertical_passthrough(cx);
                 cx.notify();
             })
             .ok();
@@ -3877,6 +3965,7 @@ impl ChatView {
             None
         };
         let menu_open = slash_menu.is_some() || mention_menu.is_some();
+        let history_active = !menu_open && self.history_passthrough(cx);
         let has_text = !self.composer.read(cx).text().trim().is_empty();
 
         // Fixed height, so the list does not jump when activity appears.
@@ -3984,6 +4073,7 @@ impl ChatView {
                         v_flex()
                             .relative()
                             .when(menu_open, |this| this.key_context(SLASH_CONTEXT))
+                            .when(history_active, |this| this.key_context(HISTORY_CONTEXT))
                             // Files dropped from Finder become chips, like pasted ones.
                             .on_drop(cx.listener(
                                 |this, paths: &gpui::ExternalPaths, window, cx| {
@@ -4196,6 +4286,8 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::slash_down))
             .on_action(cx.listener(Self::slash_complete))
             .on_action(cx.listener(Self::slash_dismiss))
+            .on_action(cx.listener(Self::history_up))
+            .on_action(cx.listener(Self::history_down))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel_run))
             .on_action(cx.listener(Self::toggle_model_picker))
@@ -4846,6 +4938,49 @@ fn truncate_chars(text: &str, limit: usize) -> String {
     }
 }
 
+/// Previous user prompts in chronological order, collapsing consecutive
+/// duplicates and restoring `/skill:` commands from expanded skill blocks.
+fn collect_prompt_history(rows: &[Row]) -> Vec<String> {
+    let mut history: Vec<String> = Vec::new();
+    for row in rows {
+        let Row::User { text, .. } = row else {
+            continue;
+        };
+        let typed = sessions::typed_text(text);
+        let trimmed = typed.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if history.last().is_some_and(|previous| previous == trimmed) {
+            continue;
+        }
+        history.push(trimmed.to_string());
+    }
+    history
+}
+
+/// Moves `current` backward (`delta < 0`, Up) or forward (`delta > 0`, Down)
+/// over `len` entries, returning `None` when stepping past the newest entry.
+fn step_history_index(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    if delta < 0 {
+        match current {
+            None => Some(len - 1),
+            Some(index) => Some(index.saturating_sub(1)),
+        }
+    } else if delta > 0 {
+        match current {
+            None => None,
+            Some(index) if index + 1 < len => Some(index + 1),
+            Some(_) => None,
+        }
+    } else {
+        current
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -5022,5 +5157,38 @@ mod tests {
         assert_eq!(diff_spans.len(), 2);
         let code_spans = tool_output_spans("read", "src/a.rs", "fn main() {}\n", &colors);
         assert!(!code_spans.is_empty());
+    }
+
+    #[test]
+    fn prompt_history_deduplicates_consecutive_entries_and_steps_cleanly() {
+        let user = |text: &str| Row::User {
+            at: None,
+            text: SharedString::from(text.to_string()),
+            steering: false,
+            images: Vec::new(),
+        };
+        let rows = vec![
+            user("first"),
+            user("first"),
+            user("   "),
+            user(
+                "<skill name=\"commit\" location=\"/tmp/SKILL.md\">\nReferences are relative to /tmp.\n\nbody\n</skill>\n\nfix bug",
+            ),
+            user("first"),
+        ];
+        let history = collect_prompt_history(&rows);
+        assert_eq!(history, vec!["first", "/skill:commit fix bug", "first"]);
+
+        // Stepping Up from empty starts at the newest and stops at 0.
+        assert_eq!(step_history_index(None, 3, -1), Some(2));
+        assert_eq!(step_history_index(Some(2), 3, -1), Some(1));
+        assert_eq!(step_history_index(Some(1), 3, -1), Some(0));
+        assert_eq!(step_history_index(Some(0), 3, -1), Some(0));
+        // Stepping Down returns to newer entries and then back to empty (None).
+        assert_eq!(step_history_index(Some(0), 3, 1), Some(1));
+        assert_eq!(step_history_index(Some(2), 3, 1), None);
+        assert_eq!(step_history_index(None, 3, 1), None);
+        // Empty history stays None.
+        assert_eq!(step_history_index(None, 0, -1), None);
     }
 }
