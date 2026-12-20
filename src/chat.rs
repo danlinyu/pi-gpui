@@ -33,7 +33,7 @@ use crate::jsonl::{JsonlMessage, JsonlProcess};
 use crate::markdown;
 use crate::pi::{self, Installation};
 use crate::plugins::{self, CommandContext, PluginEvent, PluginRegistry};
-use crate::selectable::{SelectableText, TextSelection};
+use crate::selectable::{SelectableText, SelectionEvent, TextSelection};
 use crate::session_links::{self, KnownProjects, LinkSpec, LinkState, SessionLinkRule};
 use crate::sessions;
 use crate::text_input::{self, TextInput};
@@ -44,6 +44,7 @@ actions!(
     chat,
     [
         Submit,
+        SubmitSteer,
         CancelRun,
         ToggleModelPicker,
         DismissModelPicker,
@@ -103,6 +104,11 @@ const TOOL_OUTPUT_PREVIEW_CHARS: usize = 2_000;
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", Submit, Some(text_input::KEY_CONTEXT)),
+        KeyBinding::new(
+            &crate::keys::binding("cmd-enter"),
+            SubmitSteer,
+            Some(text_input::KEY_CONTEXT),
+        ),
         KeyBinding::new("escape", CancelRun, Some(KEY_CONTEXT)),
         KeyBinding::new(
             &crate::keys::binding("cmd-shift-m"),
@@ -257,6 +263,42 @@ struct ModelPicker {
     _filter_subscription: Subscription,
 }
 
+struct QueuedPrompt {
+    id: u64,
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShellCommand<'a> {
+    command: &'a str,
+    exclude_from_context: bool,
+}
+
+fn parse_shell_command(message: &str, shell_mode: bool) -> Option<ShellCommand<'_>> {
+    let trimmed = message.trim();
+    if let Some(rest) = trimmed.strip_prefix("!!") {
+        let command = rest.trim();
+        return (!command.is_empty()).then_some(ShellCommand {
+            command,
+            exclude_from_context: true,
+        });
+    }
+    if let Some(rest) = trimmed.strip_prefix('!') {
+        let command = rest.trim();
+        return (!command.is_empty()).then_some(ShellCommand {
+            command,
+            exclude_from_context: false,
+        });
+    }
+    if shell_mode && !trimmed.is_empty() {
+        return Some(ShellCommand {
+            command: trimmed,
+            exclude_from_context: false,
+        });
+    }
+    None
+}
+
 enum Connection {
     Ready(JsonlProcess),
     Failed(String),
@@ -283,6 +325,10 @@ pub enum ChatEvent {
     OpenSession { workspace: PathBuf, file: PathBuf },
     /// `/login [provider]` or `/logout`: the app's provider settings.
     Login { provider: Option<String> },
+    /// Open a workspace file in a read-only tab (e.g. from `@file` or a tool card).
+    OpenFile(PathBuf),
+    /// A run finished or pi is waiting on user input (desktop notification when unfocused).
+    Notify { body: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -562,6 +608,16 @@ pub struct ChatView {
     _usage_tick: Task<()>,
     picker_closed_at: Option<Instant>,
     running: bool,
+    /// Follow-up prompts queued while pi is busy, dispatched automatically when
+    /// the current run settles (unless stopped with Esc).
+    queued_prompts: Vec<QueuedPrompt>,
+    next_queue_id: u64,
+    /// Composer sends plain text directly to `pi`'s `bash` RPC command.
+    shell_mode: bool,
+    /// Active manual `!command` request id and its `Row::Tool` index.
+    running_bash: Option<(String, usize)>,
+    /// Set when a manual `!command` completes so the hub refreshes diff/files.
+    bash_settled: bool,
     rows: Vec<Row>,
     list_state: ListState,
     active_assistant: Option<usize>,
@@ -583,7 +639,8 @@ pub struct ChatView {
     /// Parsed answer per assistant row, keyed by a hash of its text.
     markdown_cache: HashMap<usize, (u64, markdown::Document)>,
     selection: Entity<TextSelection>,
-    _selection_subscription: Subscription,
+    _selection_subscriptions: [Subscription; 2],
+    _attach_task: Task<()>,
     animation: AnimationTicker,
     /// The extension dialog pi is waiting on.
     dialog: Option<dialog::PendingDialog>,
@@ -616,14 +673,23 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Self {
         let composer = cx.new(|cx| {
-            TextInput::new(composer_placeholder(), cx)
+            let mut input = TextInput::new(composer_placeholder(), cx)
                 .with_attachments()
-                .with_mentions()
+                .with_mentions();
+            if let Some(draft) = crate::drafts::get(cx, session_file.as_deref()) {
+                input.set_text(draft, cx);
+            }
+            input
         });
         // The send button's state depends on the composer text.
         let composer_subscription = cx.observe(&composer, |this, composer, cx| {
             this.slash_highlight = 0;
             this.mention_highlight = 0;
+            if this.dialog.is_none() {
+                let text = composer.read(cx).text();
+                let file = this.session_file.clone();
+                crate::drafts::set(cx, file.as_deref(), &text);
+            }
             if this.history_index.is_some() {
                 let state = composer.read(cx);
                 let text = state.text();
@@ -700,7 +766,15 @@ impl ChatView {
         let link_base = workspace.clone();
         let selection =
             cx.new(|_| TextSelection::new(focus_handle.clone()).with_link_base(link_base));
-        let selection_subscription = cx.observe(&selection, |_, _, cx| cx.notify());
+        let selection_subscriptions = [
+            cx.observe(&selection, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &selection,
+                |this, _, event: &SelectionEvent, cx| match event {
+                    SelectionEvent::OpenFile(path) => this.open_workspace_path(path.clone(), cx),
+                },
+            ),
+        ];
         let mut this = Self {
             handle: remote::next_handle(),
             plugin_calls: HashMap::new(),
@@ -751,6 +825,11 @@ impl ChatView {
             switching_model: false,
             picker_closed_at: None,
             running: false,
+            queued_prompts: Vec::new(),
+            next_queue_id: 0,
+            shell_mode: false,
+            running_bash: None,
+            bash_settled: false,
             rows: Vec::new(),
             list_state: ListState::new(0, ListAlignment::Bottom, px(LIST_OVERDRAW)),
             active_assistant: None,
@@ -768,7 +847,8 @@ impl ChatView {
             _appearance_subscriptions: appearance_subscriptions,
             markdown_cache: HashMap::new(),
             selection,
-            _selection_subscription: selection_subscription,
+            _selection_subscriptions: selection_subscriptions,
+            _attach_task: Task::ready(()),
             animation: AnimationTicker::default(),
             dialog: None,
             focus_dialog: false,
@@ -1041,9 +1121,9 @@ impl ChatView {
         self.session_file.as_deref()
     }
 
-    /// True from the moment a prompt is sent, so the sidebar reacts immediately.
+    /// True from the moment a prompt or manual command is sent, so the sidebar reacts immediately.
     pub fn is_running(&self) -> bool {
-        self.running || self.pending_prompt
+        self.running || self.pending_prompt || self.running_bash.is_some()
     }
 
     pub fn title(&self) -> String {
@@ -1077,6 +1157,8 @@ impl ChatView {
         self.focused_view = None;
         self.running = false;
         self.pending_prompt = false;
+        self.running_bash = None;
+        self.bash_settled = false;
         self.switching_model = false;
         self.forking = None;
         self.jumping = None;
@@ -1167,6 +1249,17 @@ impl ChatView {
     }
 
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_composer(false, window, cx);
+    }
+
+    fn submit_steer(&mut self, _: &SubmitSteer, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.read(cx).is_ime_composing_or_just_committed() {
+            return;
+        }
+        self.submit_composer(true, window, cx);
+    }
+
+    fn submit_composer(&mut self, force_steer: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_some() {
             let text = self.composer.read(cx).submit_text();
             if self.submit_to_dialog(&text, cx) {
@@ -1190,7 +1283,9 @@ impl ChatView {
         if self.compacting || self.navigating.is_some() {
             return;
         }
-        if let Some((name, arguments)) = slash::parse(message) {
+        if !self.shell_mode
+            && let Some((name, arguments)) = slash::parse(message)
+        {
             let (name, arguments) = (name.to_string(), arguments.to_string());
             if self.run_builtin(&name, &arguments, window, cx) {
                 self.composer.update(cx, |composer, cx| composer.clear(cx));
@@ -1198,11 +1293,36 @@ impl ChatView {
                 return;
             }
         }
+        if let Some(shell) = parse_shell_command(message, self.shell_mode) {
+            if self.run_shell_command(shell.command, shell.exclude_from_context, cx) {
+                self.history_index = None;
+                self.history_recalled = None;
+                self.composer.update(cx, |composer, cx| composer.clear(cx));
+            }
+            cx.notify();
+            return;
+        }
 
+        if (self.running || self.pending_prompt) && !force_steer {
+            self.enqueue_prompt(message.to_string());
+            self.history_index = None;
+            self.history_recalled = None;
+            self.composer.update(cx, |composer, cx| composer.clear(cx));
+            cx.notify();
+            return;
+        }
+
+        if self.send_prompt(message, force_steer, cx) {
+            self.composer.update(cx, |composer, cx| composer.clear(cx));
+        }
+        cx.notify();
+    }
+
+    fn send_prompt(&mut self, message: &str, steer: bool, cx: &mut Context<Self>) -> bool {
         // Skills named in the message come with their instructions; the
         // row holds the message as pi will keep it.
         let (sent, kept) = slash::with_skills(message, &self.slash_commands);
-        let steering = self.running;
+        let steering = steer && self.running;
         let mut command = json!({ "type": "prompt", "message": sent });
         if steering {
             command["streamingBehavior"] = json!("steer");
@@ -1223,17 +1343,116 @@ impl ChatView {
                 self.pending_prompt = true;
                 self.history_index = None;
                 self.history_recalled = None;
-                self.composer.update(cx, |composer, cx| composer.clear(cx));
                 // Sending is an explicit "show me the latest": re-enter follow mode.
                 self.list_state.reset(self.rows.len());
                 cx.emit(ChatEvent::Changed);
+                true
             }
             Err(error) => {
                 self.push_notice(Tone::Error, error);
                 self.sync_list(previous_len, Vec::new());
+                false
             }
         }
+    }
+
+    fn enqueue_prompt(&mut self, text: String) {
+        self.next_queue_id += 1;
+        self.queued_prompts.push(QueuedPrompt {
+            id: self.next_queue_id,
+            text,
+        });
+    }
+
+    fn steer_queued_prompt(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !matches!(self.connection, Connection::Ready(_)) {
+            return;
+        }
+        let Some(position) = self.queued_prompts.iter().position(|item| item.id == id) else {
+            return;
+        };
+        let item = self.queued_prompts.remove(position);
+        if !self.send_prompt(&item.text, true, cx) {
+            self.queued_prompts.insert(position, item);
+        }
         cx.notify();
+    }
+
+    fn edit_queued_prompt(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(position) = self.queued_prompts.iter().position(|item| item.id == id) else {
+            return;
+        };
+        let item = self.queued_prompts.remove(position);
+        self.composer.update(cx, |composer, cx| {
+            let existing = composer.text();
+            if existing.trim().is_empty() {
+                composer.set_text(item.text, cx);
+            } else {
+                composer.set_text(format!("{}\n\n{existing}", item.text), cx);
+            }
+        });
+        window.focus(&self.composer_focus_handle(cx));
+        cx.notify();
+    }
+
+    fn remove_queued_prompt(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.queued_prompts.retain(|item| item.id != id);
+        cx.notify();
+    }
+
+    fn toggle_shell_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shell_mode = !self.shell_mode;
+        let placeholder = self.placeholder_now();
+        self.composer
+            .update(cx, |composer, cx| composer.set_placeholder(placeholder, cx));
+        window.focus(&self.composer_focus_handle(cx));
+        cx.notify();
+    }
+
+    fn run_shell_command(
+        &mut self,
+        command: &str,
+        exclude_from_context: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let previous_len = self.rows.len();
+        if self.running_bash.is_some() {
+            self.push_notice(Tone::Info, t!("chat-bash-already-running"));
+            self.sync_list(previous_len, Vec::new());
+            return false;
+        }
+        let mut rpc = json!({ "type": "bash", "command": command });
+        if exclude_from_context {
+            rpc["excludeFromContext"] = json!(true);
+        }
+        match self.send(rpc) {
+            Ok(id) => {
+                let row_index = self.rows.len();
+                self.rows.push(Row::Tool {
+                    name: "bash (manual)".to_string(),
+                    detail: tool_detail(&json!({ "command": command })),
+                    status: ToolStatus::Running,
+                    output: String::new(),
+                    images: Vec::new(),
+                    expanded: Some(true),
+                    view: None,
+                    log: ToolLog {
+                        started: Some(Instant::now()),
+                        ..ToolLog::default()
+                    },
+                    links: Vec::new(),
+                });
+                self.running_bash = Some((id, row_index));
+                self.list_state.reset(self.rows.len());
+                cx.emit(ChatEvent::Changed);
+                true
+            }
+            Err(error) => {
+                self.push_notice(Tone::Error, error);
+                self.sync_list(previous_len, Vec::new());
+                false
+            }
+        }
     }
 
     fn cancel_run(&mut self, _: &CancelRun, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1255,14 +1474,23 @@ impl ChatView {
     }
 
     fn request_abort(&mut self, cx: &mut Context<Self>) {
-        if !self.running && !self.compacting {
+        if !self.running && !self.compacting && self.running_bash.is_none() {
             return;
         }
-        if let Err(error) = self.send(json!({ "type": "abort" })) {
-            let previous_len = self.rows.len();
-            self.push_notice(Tone::Error, error);
-            self.sync_list(previous_len, Vec::new());
-            cx.notify();
+        let mut commands = Vec::new();
+        if self.running || self.compacting {
+            commands.push(json!({ "type": "abort" }));
+        }
+        if self.running_bash.is_some() {
+            commands.push(json!({ "type": "abort_bash" }));
+        }
+        for command in commands {
+            if let Err(error) = self.send(command) {
+                let previous_len = self.rows.len();
+                self.push_notice(Tone::Error, error);
+                self.sync_list(previous_len, Vec::new());
+                cx.notify();
+            }
         }
     }
 
@@ -1271,11 +1499,17 @@ impl ChatView {
         let summary_before = (self.is_running(), self.title(), self.session_file.clone());
         let mut changed = Vec::new();
         let mut settled = false;
+        let mut notify_complete = false;
         self.forward_to_plugins(&batch, cx);
         for message in batch {
             match message {
                 JsonlMessage::Record(record) => {
-                    settled |= record["type"] == "agent_settled";
+                    if record["type"] == "agent_settled" {
+                        settled = true;
+                        if record["aborted"].as_bool() != Some(true) {
+                            notify_complete = true;
+                        }
+                    }
                     self.apply_record(&record, &mut changed, cx);
                 }
                 JsonlMessage::Malformed(line) => self.push_notice(
@@ -1311,8 +1545,13 @@ impl ChatView {
         if summary_before != (self.is_running(), self.title(), self.session_file.clone()) {
             cx.emit(ChatEvent::Changed);
         }
-        if settled || std::mem::take(&mut self.forked) {
+        if settled || std::mem::take(&mut self.forked) || std::mem::take(&mut self.bash_settled) {
             cx.emit(ChatEvent::Settled);
+        }
+        if notify_complete && !self.is_running() {
+            cx.emit(ChatEvent::Notify {
+                body: t!("notify-run-finished"),
+            });
         }
         cx.notify();
     }
@@ -1335,7 +1574,7 @@ impl ChatView {
     fn apply_record(&mut self, record: &Value, changed: &mut Vec<usize>, cx: &mut Context<Self>) {
         let record_type = record["type"].as_str().unwrap_or_default();
         match record_type {
-            "response" => self.apply_response(record, cx),
+            "response" => self.apply_response(record, changed, cx),
             "agent_start" => {
                 self.running = true;
                 self.pending_prompt = false;
@@ -1347,8 +1586,16 @@ impl ChatView {
                 self.queued_dialog_answer = None;
                 self.finish_streaming(changed);
                 self.request_stats();
-                if record["aborted"].as_bool() == Some(true) {
+                let aborted = record["aborted"].as_bool() == Some(true);
+                if aborted {
                     self.push_notice(Tone::Warning, t!("chat-run-stopped"));
+                } else if !self.queued_prompts.is_empty()
+                    && matches!(self.connection, Connection::Ready(_))
+                {
+                    let next = self.queued_prompts.remove(0);
+                    if !self.send_prompt(&next.text, false, cx) {
+                        self.queued_prompts.insert(0, next);
+                    }
                 }
             }
             "message_start" if record["message"]["role"] == "assistant" => {
@@ -1540,7 +1787,7 @@ impl ChatView {
         }
     }
 
-    fn apply_response(&mut self, record: &Value, cx: &mut Context<Self>) {
+    fn apply_response(&mut self, record: &Value, changed: &mut Vec<usize>, cx: &mut Context<Self>) {
         if self.finish_plugin_call(record, cx) {
             return;
         }
@@ -1556,7 +1803,37 @@ impl ChatView {
             .navigating
             .as_ref()
             .is_some_and(|(id, _)| record["id"].as_str() == Some(id.as_str()));
+        let bash_row = (command == "bash")
+            .then(|| {
+                let matches_id = self
+                    .running_bash
+                    .as_ref()
+                    .is_some_and(|(id, _)| record["id"].as_str().is_none_or(|rid| rid == id));
+                matches_id
+                    .then(|| self.running_bash.take().map(|(_, index)| index))
+                    .flatten()
+            })
+            .flatten();
         if record["success"].as_bool() == Some(false) {
+            if let Some(index) = bash_row {
+                let error = record["error"]
+                    .as_str()
+                    .map_or_else(|| t!("chat-unknown-error"), str::to_string);
+                if let Some(Row::Tool {
+                    status,
+                    output,
+                    log,
+                    ..
+                }) = self.rows.get_mut(index)
+                {
+                    *status = ToolStatus::Failed;
+                    *output = tail_lines(&error);
+                    log.text = Arc::from(error);
+                    log.duration_ms = log.started.map(|s| s.elapsed().as_millis() as u64);
+                    changed.push(index);
+                }
+                return;
+            }
             if matches!(command, "get_fork_messages" | "fork" | "clone") {
                 self.forking = None;
             }
@@ -1588,7 +1865,15 @@ impl ChatView {
                 self.running = data["isStreaming"].as_bool().unwrap_or(false);
                 self.session_name = data["sessionName"].as_str().map(str::to_string);
                 if let Some(file) = data["sessionFile"].as_str() {
-                    self.session_file = Some(PathBuf::from(file));
+                    let path = PathBuf::from(file);
+                    let was_none = self.session_file.is_none();
+                    self.session_file = Some(path.clone());
+                    if was_none && self.dialog.is_none() {
+                        let text = self.composer.read(cx).text();
+                        if !text.trim().is_empty() {
+                            crate::drafts::set(cx, Some(path.as_path()), &text);
+                        }
+                    }
                 }
             }
             "get_messages" if self.loading_history => {
@@ -1739,6 +2024,46 @@ impl ChatView {
                     cx.open_with_system(Path::new(path));
                 }
             }
+            "bash" => {
+                if let Some(index) = bash_row
+                    && let Some(Row::Tool {
+                        status,
+                        output,
+                        log,
+                        ..
+                    }) = self.rows.get_mut(index)
+                {
+                    let text = data["output"].as_str().unwrap_or_default();
+                    let cancelled = data["cancelled"].as_bool() == Some(true);
+                    let exit_code = data["exitCode"].as_i64();
+                    *status = if !cancelled && exit_code == Some(0) {
+                        ToolStatus::Done
+                    } else {
+                        ToolStatus::Failed
+                    };
+                    *output = if text.is_empty() && cancelled {
+                        t!("chat-bash-cancelled")
+                    } else if text.is_empty()
+                        && let Some(code) = exit_code.filter(|&code| code != 0)
+                    {
+                        t!("chat-bash-exit-code", code = code)
+                    } else {
+                        tail_lines(text)
+                    };
+                    log.text = Arc::from(text);
+                    log.file = data["fullOutputPath"].as_str().map(PathBuf::from);
+                    log.duration_ms = log.started.map(|s| s.elapsed().as_millis() as u64);
+                    if self
+                        .log_viewer
+                        .as_ref()
+                        .is_some_and(|viewer| viewer.row == index)
+                    {
+                        self.log_finished = Some(index);
+                    }
+                    changed.push(index);
+                }
+                self.bash_settled = true;
+            }
             _ => {}
         }
     }
@@ -1804,7 +2129,11 @@ impl ChatView {
     /// text, and the commands it matches: any command at the start of the
     /// message, skills anywhere after.
     fn slash_typed(&self, cx: &App) -> Option<(std::ops::Range<usize>, Vec<usize>)> {
-        if self.tree.is_some() || self.model_picker.is_some() || self.history_index.is_some() {
+        if self.shell_mode
+            || self.tree.is_some()
+            || self.model_picker.is_some()
+            || self.history_index.is_some()
+        {
             return None;
         }
         let composer = self.composer.read(cx);
@@ -2120,6 +2449,124 @@ impl ChatView {
         }
         self.sync_list(previous_len, Vec::new());
         true
+    }
+
+    /// Public helpers for the title-bar session actions menu.
+    pub fn can_compact_now(&self) -> bool {
+        self.can_compact()
+    }
+
+    pub fn can_clone_now(&self) -> bool {
+        self.can_fork()
+    }
+
+    pub fn compact_now(&mut self, cx: &mut Context<Self>) {
+        if !self.can_compact() {
+            return;
+        }
+        let previous_len = self.rows.len();
+        self.start_compaction("");
+        self.sync_list(previous_len, Vec::new());
+        cx.notify();
+    }
+
+    pub fn clone_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_builtin("clone", "", window, cx);
+        cx.notify();
+    }
+
+    pub fn export_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_builtin("export", "", window, cx);
+        cx.notify();
+    }
+
+    pub fn copy_last_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_builtin("copy", "", window, cx);
+        cx.notify();
+    }
+
+    pub fn show_session_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_builtin("session", "", window, cx);
+        cx.notify();
+    }
+
+    pub fn prefill_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            composer.set_text("/name ".to_string(), cx)
+        });
+        window.focus(&self.composer_focus_handle(cx));
+        cx.notify();
+    }
+
+    /// Opens `path` in a read-only file tab if it is a file, or reveals it in
+    /// the OS file manager if it is a folder. Checked off the UI thread.
+    fn open_workspace_path(&self, path: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let is_file = cx
+                .background_spawn({
+                    let path = path.clone();
+                    async move {
+                        let Ok(meta) = std::fs::metadata(&path) else {
+                            return None;
+                        };
+                        if meta.is_file() {
+                            Some(true)
+                        } else if meta.is_dir() {
+                            crate::platform::reveal_in_file_manager(&path);
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    }
+                })
+                .await;
+            if is_file == Some(true) {
+                this.update(cx, |_, cx| cx.emit(ChatEvent::OpenFile(path)))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn prompt_attach_files(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some(t!("chat-attach-prompt").into()),
+        });
+        self._attach_task = cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await {
+                this.update(cx, |this, cx| {
+                    this.composer
+                        .update(cx, |composer, cx| composer.attach_paths(&paths, cx));
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+    }
+
+    fn open_slash_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shell_mode {
+            self.shell_mode = false;
+            let placeholder = self.placeholder_now();
+            self.composer
+                .update(cx, |composer, cx| composer.set_placeholder(placeholder, cx));
+        }
+        self.slash_dismissed = None;
+        if self.slash_matches(cx).is_empty() {
+            self.composer.update(cx, |composer, cx| {
+                let text = composer.text();
+                if text.trim().is_empty() {
+                    composer.set_text("/".to_string(), cx);
+                } else {
+                    composer.insert_text("/", false, true, cx);
+                }
+            });
+        }
+        window.focus(&self.composer_focus_handle(cx));
+        cx.notify();
     }
 
     /// ⌘⇧C and the composer button: `/compact` without instructions.
@@ -2903,6 +3350,12 @@ impl ChatView {
     ) {
         self.running = false;
         self.pending_prompt = false;
+        if let Some((_, index)) = self.running_bash.take()
+            && let Some(Row::Tool { status, .. }) = self.rows.get_mut(index)
+        {
+            *status = ToolStatus::Failed;
+            changed.push(index);
+        }
         self.finish_streaming(changed);
         self.close_dialog(dialog::DialogState::Closed, changed, cx);
         self.queued_dialog_answer = None;
@@ -2942,6 +3395,9 @@ impl ChatView {
             return Some(t!("chat-status-loading"));
         }
         if !self.running {
+            if self.running_bash.is_some() {
+                return Some(t!("chat-status-running", tool = "bash"));
+            }
             return self.pending_prompt.then(|| t!("chat-status-sending"));
         }
         if self.dialog.is_some() {
@@ -2982,9 +3438,7 @@ impl ChatView {
     pub fn status(&self) -> ChatStatus {
         match &self.connection {
             Connection::Failed(_) | Connection::Exited(_) => ChatStatus::Stopped,
-            Connection::Ready(_) if self.running || self.pending_prompt || self.loading_history => {
-                ChatStatus::Busy
-            }
+            Connection::Ready(_) if self.is_running() || self.loading_history => ChatStatus::Busy,
             Connection::Ready(_) => ChatStatus::Ready,
         }
     }
@@ -3125,11 +3579,20 @@ impl ChatView {
                                 let spans = mention::find_mentions(&display)
                                     .into_iter()
                                     .map(|range| {
+                                        let target =
+                                            mention::parse_mention_path(&display[range.clone()]);
+                                        let link = (!target.is_empty()).then(|| {
+                                            (
+                                                range.start,
+                                                SharedString::from(format!("pi-file:{target}")),
+                                            )
+                                        });
                                         (
                                             range,
                                             crate::selectable::SpanStyle {
                                                 color: Some(mention_color),
                                                 background: Some(mention_color.opacity(0.12)),
+                                                link,
                                                 ..Default::default()
                                             },
                                         )
@@ -3282,15 +3745,45 @@ impl ChatView {
                                     .size(LabelSize::Small)
                                     .weight(FontWeight::MEDIUM),
                             )
-                            .child(
-                                div().flex_1().min_w(px(0.)).child(
-                                    Label::new(attachments::display_text(detail))
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .monospace()
-                                        .truncate(),
-                                ),
-                            )
+                            .child({
+                                let detail_text = attachments::display_text(detail);
+                                if let Some(file_path) =
+                                    resolve_tool_file_path(name, detail, &self.workspace)
+                                {
+                                    div()
+                                        .id(("tool-path", index))
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .cursor_pointer()
+                                        .rounded(px(3.))
+                                        .px(px(2.))
+                                        .hover(|style| style.bg(colors.ghost_element_hover))
+                                        .tooltip(Tooltip::text(t!("chat-open-file")))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_workspace_path(file_path.clone(), cx);
+                                        }))
+                                        .child(
+                                            Label::new(detail_text)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Accent)
+                                                .monospace()
+                                                .truncate(),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .child(
+                                            Label::new(detail_text)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted)
+                                                .monospace()
+                                                .truncate(),
+                                        )
+                                        .into_any_element()
+                                }
+                            })
                             .when_some(timing, |this, timing| {
                                 this.child(
                                     Label::new(timing)
@@ -3950,12 +4443,102 @@ impl ChatView {
             .into_any_element()
     }
 
+    fn render_queued_prompts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.queued_prompts.is_empty() {
+            return None;
+        }
+        let colors = cx.theme().colors.clone();
+        let ready = matches!(self.connection, Connection::Ready(_));
+        let count = self.queued_prompts.len();
+        let items = self.queued_prompts.iter().map(|item| {
+            let id = item.id;
+            let preview = sessions::one_line(&attachments::display_text(&item.text), 120);
+            let send_tooltip = if self.running {
+                t!("chat-queue-steer-now")
+            } else {
+                t!("chat-queue-send-now")
+            };
+            h_flex()
+                .id(ElementId::Name(format!("queued-prompt:{id}").into()))
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(5.))
+                .bg(colors.element_background)
+                .child(
+                    div().flex_1().min_w(px(0.)).child(
+                        Label::new(preview)
+                            .size(LabelSize::Small)
+                            .color(Color::Default)
+                            .truncate(),
+                    ),
+                )
+                .child(
+                    IconButton::new(
+                        ElementId::Name(format!("queued-steer:{id}").into()),
+                        IconName::ArrowUp,
+                    )
+                    .size(ButtonSize::Compact)
+                    .icon_size(IconSize::XSmall)
+                    .disabled(!ready)
+                    .tooltip(Tooltip::text(send_tooltip))
+                    .on_click(cx.listener(move |this, _, _, cx| this.steer_queued_prompt(id, cx))),
+                )
+                .child(
+                    IconButton::new(
+                        ElementId::Name(format!("queued-edit:{id}").into()),
+                        IconName::Pencil,
+                    )
+                    .size(ButtonSize::Compact)
+                    .icon_size(IconSize::XSmall)
+                    .tooltip(Tooltip::text(t!("chat-queue-edit")))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_queued_prompt(id, window, cx)
+                    })),
+                )
+                .child(
+                    IconButton::new(
+                        ElementId::Name(format!("queued-remove:{id}").into()),
+                        IconName::Close,
+                    )
+                    .size(ButtonSize::Compact)
+                    .icon_size(IconSize::XSmall)
+                    .tooltip(Tooltip::text(t!("chat-queue-remove")))
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_queued_prompt(id, cx))),
+                )
+        });
+        Some(
+            v_flex()
+                .w_full()
+                .gap(px(4.))
+                .p(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.elevated_surface_background)
+                .child(
+                    h_flex().gap(px(6.)).px(px(2.)).child(
+                        Label::new(t!("chat-queued-header", count = count))
+                            .size(LabelSize::XSmall)
+                            .weight(FontWeight::MEDIUM)
+                            .color(Color::Muted),
+                    ),
+                )
+                .children(items)
+                .into_any_element(),
+        )
+    }
+
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let ready = matches!(self.connection, Connection::Ready(_));
         let composer_focus = self.composer.read(cx).focus_handle(cx);
         let focused = composer_focus.is_focused(window);
-        let slash_matches = self.slash_matches(cx);
+        let slash_matches = if self.shell_mode {
+            Vec::new()
+        } else {
+            self.slash_matches(cx)
+        };
         let slash_menu =
             (!slash_matches.is_empty()).then(|| self.render_slash_menu(&slash_matches, cx));
         let mention_menu = if slash_menu.is_none() {
@@ -3968,7 +4551,11 @@ impl ChatView {
         };
         let menu_open = slash_menu.is_some() || mention_menu.is_some();
         let history_active = !menu_open && self.history_passthrough(cx);
-        let has_text = !self.composer.read(cx).text().trim().is_empty();
+        let text_now = self.composer.read(cx).text();
+        let has_text = !text_now.trim().is_empty();
+        let is_shell_input = parse_shell_command(&text_now, self.shell_mode).is_some();
+        let stoppable = self.running || self.running_bash.is_some();
+        let queued_strip = self.render_queued_prompts(cx);
 
         // Fixed height, so the list does not jump when activity appears.
         let activity_line = h_flex()
@@ -3978,7 +4565,7 @@ impl ChatView {
                 this.child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
                     .child(LoadingLabel::new(activity).size(LabelSize::Small))
             })
-            .when(self.running, |this| {
+            .when(stoppable, |this| {
                 this.child(div().flex_1()).child(
                     h_flex()
                         .gap(px(4.))
@@ -3991,8 +4578,10 @@ impl ChatView {
                 )
             });
 
-        let send_tooltip = if self.running {
-            t!("chat-steer-the-run")
+        let send_tooltip = if is_shell_input {
+            t!("chat-run-shell-command")
+        } else if self.running || self.pending_prompt {
+            t!("chat-queue-followup")
         } else {
             t!("chat-send")
         };
@@ -4030,7 +4619,7 @@ impl ChatView {
         let actions = h_flex()
             .gap(px(4.))
             .children(plugin_buttons)
-            .when(self.running, |this| {
+            .when(stoppable, |this| {
                 this.child(
                     IconButton::new("stop-run", IconName::Stop)
                         .style(ButtonStyle::Tinted(TintColor::Error))
@@ -4040,18 +4629,41 @@ impl ChatView {
                         .on_click(cx.listener(|this, _, _, cx| this.request_abort(cx))),
                 )
             })
+            .when(self.running && !is_shell_input, |this| {
+                this.child(
+                    Button::new("steer", t!("chat-steer"))
+                        .style(if has_text && ready {
+                            ButtonStyle::Outlined
+                        } else {
+                            ButtonStyle::Subtle
+                        })
+                        .size(ButtonSize::Medium)
+                        .disabled(!has_text || !ready)
+                        .tooltip(Tooltip::with_keys(t!("chat-steer-the-run"), "⌘↩"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.submit_steer(&SubmitSteer, window, cx)
+                        })),
+                )
+            })
             .child(
-                IconButton::new("send", IconName::ArrowUp)
-                    .style(if has_text && ready {
-                        ButtonStyle::Tinted(TintColor::Accent)
+                IconButton::new(
+                    "send",
+                    if is_shell_input {
+                        IconName::Terminal
                     } else {
-                        ButtonStyle::Filled
-                    })
-                    .size(ButtonSize::Medium)
-                    .disabled(!has_text || !ready)
-                    .loading(self.pending_prompt && !self.running)
-                    .tooltip(Tooltip::with_keys(send_tooltip, "Enter"))
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(&Submit, window, cx))),
+                        IconName::ArrowUp
+                    },
+                )
+                .style(if has_text && ready {
+                    ButtonStyle::Tinted(TintColor::Accent)
+                } else {
+                    ButtonStyle::Filled
+                })
+                .size(ButtonSize::Medium)
+                .disabled(!has_text || !ready)
+                .loading(self.pending_prompt && !self.running)
+                .tooltip(Tooltip::with_keys(send_tooltip, "Enter"))
+                .on_click(cx.listener(|this, _, window, cx| this.submit(&Submit, window, cx))),
             );
 
         div()
@@ -4070,6 +4682,7 @@ impl ChatView {
                         |this, width| this.max_w(px(width)),
                     )
                     .gap(px(6.))
+                    .children(queued_strip)
                     .child(activity_line)
                     .child(
                         v_flex()
@@ -4095,7 +4708,9 @@ impl ChatView {
                             .w_full()
                             .rounded(px(8.))
                             .border_1()
-                            .border_color(if focused {
+                            .border_color(if self.shell_mode {
+                                colors.warning
+                            } else if focused {
                                 colors.border_focused
                             } else {
                                 colors.border
@@ -4119,6 +4734,46 @@ impl ChatView {
                                             .gap(px(2.))
                                             .child(self.render_model_chip(cx))
                                             .children(self.render_usage_ring(cx))
+                                            .child(
+                                                IconButton::new("attach-files", IconName::Plus)
+                                                    .icon_size(IconSize::Small)
+                                                    .disabled(!ready)
+                                                    .tooltip(Tooltip::text(t!("chat-attach-files")))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.prompt_attach_files(cx)
+                                                    })),
+                                            )
+                                            .child(
+                                                IconButton::new(
+                                                    "slash-commands",
+                                                    IconName::Sparkle,
+                                                )
+                                                .icon_size(IconSize::Small)
+                                                .disabled(!ready)
+                                                .tooltip(Tooltip::text(t!(
+                                                    "chat-commands-and-skills"
+                                                )))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_slash_commands(window, cx)
+                                                })),
+                                            )
+                                            .child(
+                                                IconButton::new(
+                                                    "toggle-shell-mode",
+                                                    IconName::Terminal,
+                                                )
+                                                .icon_size(IconSize::Small)
+                                                .toggle_state(self.shell_mode)
+                                                .when(self.shell_mode, |this| {
+                                                    this.style(ButtonStyle::Tinted(
+                                                        TintColor::Accent,
+                                                    ))
+                                                })
+                                                .tooltip(Tooltip::text(t!("chat-shell-mode")))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.toggle_shell_mode(window, cx)
+                                                })),
+                                            )
                                             .child(
                                                 IconButton::new("compact", IconName::Compact)
                                                     .icon_size(IconSize::Small)
@@ -4230,6 +4885,7 @@ impl Render for ChatView {
         // Spinners and loading labels only move while pi is busy.
         let animating = self.running
             || self.pending_prompt
+            || self.running_bash.is_some()
             || self.loading_history
             || self.switching_model
             || self.compacting
@@ -4291,6 +4947,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::history_up))
             .on_action(cx.listener(Self::history_down))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::submit_steer))
             .on_action(cx.listener(Self::cancel_run))
             .on_action(cx.listener(Self::toggle_model_picker))
             .on_action(cx.listener(Self::copy_selection))
@@ -4533,6 +5190,39 @@ fn history_rows(messages: &[Value], link_rules: &[SessionLinkRule]) -> Vec<Row> 
         }
     }
     rows
+}
+
+/// Lexically resolves the file path shown in a file-tool card (`read`, `write`, `edit`).
+fn resolve_tool_file_path(tool: &str, detail: &str, workspace: &Path) -> Option<PathBuf> {
+    if !matches!(tool, "read" | "write" | "edit") {
+        return None;
+    }
+    let trimmed = detail.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Strip trailing `:line`, `:start-end`, or `:line:col` suffixes.
+    let mut path_str = trimmed;
+    for _ in 0..2 {
+        match path_str.rsplit_once(':') {
+            Some((head, tail))
+                if !head.is_empty()
+                    && !tail.is_empty()
+                    && tail.chars().all(|c| c.is_ascii_digit() || c == '-') =>
+            {
+                path_str = head;
+            }
+            _ => break,
+        }
+    }
+    if let Some(rest) = path_str.strip_prefix("~/") {
+        return Some(sessions::home_directory()?.join(rest));
+    }
+    if Path::new(path_str).is_absolute() {
+        Some(PathBuf::from(path_str))
+    } else {
+        Some(workspace.join(path_str))
+    }
 }
 
 fn tool_icon(name: &str) -> IconName {
@@ -5192,5 +5882,63 @@ mod tests {
         assert_eq!(step_history_index(None, 3, 1), None);
         // Empty history stays None.
         assert_eq!(step_history_index(None, 0, -1), None);
+    }
+
+    #[test]
+    fn shell_command_parsing_supports_bang_double_bang_and_shell_mode() {
+        assert_eq!(
+            parse_shell_command("!git status", false),
+            Some(ShellCommand {
+                command: "git status",
+                exclude_from_context: false,
+            })
+        );
+        assert_eq!(
+            parse_shell_command("!!  ls -la ", false),
+            Some(ShellCommand {
+                command: "ls -la",
+                exclude_from_context: true,
+            })
+        );
+        assert_eq!(parse_shell_command("!", false), None);
+        assert_eq!(parse_shell_command("!!   ", false), None);
+        assert_eq!(parse_shell_command("plain prompt", false), None);
+        assert_eq!(
+            parse_shell_command("cargo test", true),
+            Some(ShellCommand {
+                command: "cargo test",
+                exclude_from_context: false,
+            })
+        );
+        assert_eq!(
+            parse_shell_command("!!echo hi", true),
+            Some(ShellCommand {
+                command: "echo hi",
+                exclude_from_context: true,
+            })
+        );
+        assert_eq!(parse_shell_command("   ", true), None);
+    }
+
+    #[test]
+    fn tool_file_path_resolution_handles_relative_absolute_and_line_ranges() {
+        let workspace = Path::new("/tmp/project");
+        assert_eq!(
+            resolve_tool_file_path("read", "src/chat.rs:10-40", workspace),
+            Some(PathBuf::from("/tmp/project/src/chat.rs"))
+        );
+        assert_eq!(
+            resolve_tool_file_path("edit", "src/main.rs:12:5", workspace),
+            Some(PathBuf::from("/tmp/project/src/main.rs"))
+        );
+        assert_eq!(
+            resolve_tool_file_path("write", "/etc/hosts", workspace),
+            Some(PathBuf::from("/etc/hosts"))
+        );
+        assert_eq!(
+            resolve_tool_file_path("bash", "src/chat.rs", workspace),
+            None
+        );
+        assert_eq!(resolve_tool_file_path("read", "   ", workspace), None);
     }
 }

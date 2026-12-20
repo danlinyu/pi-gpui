@@ -847,3 +847,35 @@ setups-projects = { $count ->
 setups-extras = Variables: { $variables }, arguments: { $arguments }
 # Above the list of model providers: whose accounts they are.
 setups-providers-of = Accounts of
+
+# Workbench: composer controls, follow-up queue, inline shell, session menu & notifications.
+chat-attach-files = Attach files or folders
+chat-attach-prompt = Attach
+chat-bash-already-running = A shell command is already running. Press Esc to stop it first.
+chat-bash-cancelled = Command cancelled.
+chat-bash-exit-code = Exited with code { $code }
+chat-commands-and-skills = Commands & skills (/)
+chat-menu-clone = Clone session
+chat-menu-copy-last = Copy last answer
+chat-menu-export-html = Export HTML
+chat-menu-session-info = Session info
+chat-open-file = Open file in tab
+chat-queue-edit = Edit queued message
+chat-queue-followup = Queue follow-up
+chat-queue-remove = Remove from queue
+chat-queue-send-now = Send now
+chat-queue-steer-now = Steer now
+chat-queued-header = Queued ({ $count })
+chat-run-shell-command = Run shell command
+chat-shell-mode = Shell mode (!command)
+chat-shell-placeholder = Run a shell command in this project…
+chat-steer = Steer
+notify-needs-input = Waiting for your input
+notify-needs-input-title = Waiting for your input: { $title }
+notify-run-finished = Finished responding
+settings-auto-update = Automatic updates
+settings-auto-update-about = Check for and stage upstream app updates in the background. Manual checks still work when off.
+settings-behavior = Behavior
+settings-notify-on-complete = Completion notifications
+settings-notify-on-complete-about = Send a desktop notification when a run finishes or needs input while the window is unfocused.
+titlebar-session-actions = Session actions

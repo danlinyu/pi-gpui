@@ -140,6 +140,9 @@ impl AutoUpdater {
     }
 
     pub fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if !manual && !crate::settings::Settings::get(cx).auto_update {
+            return;
+        }
         if matches!(
             self.status,
             UpdateStatus::Checking | UpdateStatus::Downloading(_)

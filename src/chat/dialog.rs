@@ -110,6 +110,7 @@ impl ChatView {
             return true;
         }
 
+        let question = title.clone();
         let row = self.push_dialog_row(title, kind.clone(), DialogState::Pending, changed);
         let saved_draft = match (&kind, record["prefill"].as_str()) {
             (DialogKind::Editor, Some(prefill)) if !prefill.is_empty() => {
@@ -154,6 +155,15 @@ impl ChatView {
             _timeout: timeout,
         });
         self.focus_dialog = true;
+        let body = if question.trim().is_empty() {
+            t!("notify-needs-input")
+        } else {
+            t!(
+                "notify-needs-input-title",
+                title = sessions::one_line(&question, 100)
+            )
+        };
+        cx.emit(ChatEvent::Notify { body });
         true
     }
 
@@ -189,14 +199,16 @@ impl ChatView {
         let Some(dialog) = self.dialog.take() else {
             return;
         };
+        let mut restore_placeholder = false;
         if let Some(Row::Dialog(row)) = self.rows.get_mut(dialog.row) {
-            if row.kind.uses_composer() {
-                self.composer.update(cx, |composer, cx| {
-                    composer.set_placeholder(composer_placeholder(), cx)
-                });
-            }
+            restore_placeholder = row.kind.uses_composer();
             row.state = state;
             changed.push(dialog.row);
+        }
+        if restore_placeholder {
+            let placeholder = self.placeholder_now();
+            self.composer
+                .update(cx, |composer, cx| composer.set_placeholder(placeholder, cx));
         }
         if let Some(draft) = dialog.saved_draft {
             self.composer
@@ -370,6 +382,8 @@ impl ChatView {
             .is_some_and(|row| matches!(row, Row::Dialog(row) if row.kind.uses_composer()));
         if answering {
             t!("dialog-answer-placeholder")
+        } else if self.shell_mode {
+            t!("chat-shell-placeholder")
         } else {
             composer_placeholder()
         }

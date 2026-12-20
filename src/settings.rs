@@ -87,6 +87,14 @@ const DEFAULT_FILE: &str = r#"// Pi GPUI settings.
   // back to Menlo.
   "buffer_font_family": "JetBrains Mono NL",
   "buffer_font_size": 12,
+
+  // Show a desktop notification when an agent run finishes or needs input
+  // while the window is not focused.
+  "notify_on_complete": true,
+
+  // Check for and stage app updates automatically in the background. Off by
+  // default on custom workbench builds; manual "Check for Updates" still works.
+  "auto_update": false,
 }
 "#;
 
@@ -103,6 +111,10 @@ pub struct Settings {
     pub buffer_font_size: f32,
     pub scrollbar: ScrollbarShow,
     pub mention_color: MentionColor,
+    /// Show desktop notifications when a run finishes or asks a question while unfocused.
+    pub notify_on_complete: bool,
+    /// Check for upstream releases automatically in the background.
+    pub auto_update: bool,
     /// Plugin settings: top-level `"<plugin id>.<key>"` values, checked
     /// against each plugin's declarations where they are used.
     pub plugin_values: serde_json::Map<String, Value>,
@@ -124,6 +136,8 @@ impl Default for Settings {
             buffer_font_size: 12.,
             scrollbar: ScrollbarShow::System,
             mention_color: MentionColor::Accent,
+            notify_on_complete: true,
+            auto_update: false,
             plugin_values: serde_json::Map::new(),
             pi_setups: Vec::new(),
             pi_setup_problems: Vec::new(),
@@ -186,6 +200,12 @@ impl Settings {
                 .as_str()
                 .and_then(MentionColor::from_setting)
                 .unwrap_or(defaults.mention_color),
+            notify_on_complete: value["notify_on_complete"]
+                .as_bool()
+                .unwrap_or(defaults.notify_on_complete),
+            auto_update: value["auto_update"]
+                .as_bool()
+                .unwrap_or(defaults.auto_update),
             plugin_values: value
                 .as_object()
                 .into_iter()
@@ -1184,5 +1204,16 @@ mod tests {
                 .mention_color,
             MentionColor::Purple
         );
+    }
+
+    #[test]
+    fn behavior_booleans_parse_and_fall_back_to_defaults() {
+        let parsed = parse(r#"{ "auto_update": true, "notify_on_complete": false }"#).unwrap();
+        assert!(parsed.auto_update);
+        assert!(!parsed.notify_on_complete);
+
+        let fallback = parse(r#"{ "auto_update": "yes", "notify_on_complete": 1 }"#).unwrap();
+        assert!(!fallback.auto_update);
+        assert!(fallback.notify_on_complete);
     }
 }

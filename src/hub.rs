@@ -416,6 +416,10 @@ pub struct HubView {
     /// Linux has no menu bar: Settings, updates and Quit live in this menu,
     /// opened from the title bar. Holds where it opens.
     app_menu: Option<Point<Pixels>>,
+    /// Session actions dropdown opened from the active session breadcrumb.
+    chat_actions_menu: Option<Point<Pixels>>,
+    /// Tracks whether the app window currently has OS focus (for notifications).
+    window_active: bool,
     renaming: Option<Renaming>,
     /// Sessions being renamed through a short-lived pi process.
     renaming_sessions: HashSet<PathBuf>,
@@ -615,7 +619,8 @@ impl HubView {
         .detach();
         // Changes made in an editor show up when coming back to the app.
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if window.is_window_active() {
+            this.window_active = window.is_window_active();
+            if this.window_active {
                 this.refresh_visible_panels(cx);
             }
         })
@@ -635,6 +640,8 @@ impl HubView {
             show_hidden: HashSet::new(),
             session_menu: None,
             app_menu: None,
+            chat_actions_menu: None,
+            window_active: window.is_window_active(),
             renaming: None,
             renaming_sessions: HashSet::new(),
             command_held: false,
@@ -2106,6 +2113,20 @@ impl HubView {
                 let (workspace, file) = (workspace.clone(), file.clone());
                 self.open_session(&workspace, file, cx);
             }
+            ChatEvent::OpenFile(path) => {
+                self.open_file(path.clone(), cx);
+            }
+            ChatEvent::Notify { body } => {
+                if !self.window_active && Settings::get(cx).notify_on_complete {
+                    let chat_read = chat.read(cx);
+                    let title = chat_read.title();
+                    let body = body.clone();
+                    cx.background_spawn(async move {
+                        platform::send_notification(&title, &body);
+                    })
+                    .detach();
+                }
+            }
             ChatEvent::NewSession => {
                 let workspace = chat.read(cx).workspace().to_path_buf();
                 self.start_chat(&workspace, None, cx);
@@ -2855,6 +2876,209 @@ impl HubView {
         )
         .with_priority(1)
         .into_any_element()
+    }
+
+    /// Session actions menu opened from the active chat's title breadcrumb.
+    fn render_chat_actions_menu(
+        &self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let chat = self.active_chat.clone()?;
+        let colors = cx.theme().colors.clone();
+        let can_compact = chat.read(cx).can_compact_now();
+        let can_clone = chat.read(cx).can_clone_now();
+        let workspace = chat.read(cx).workspace().to_path_buf();
+        let item = |id: &'static str,
+                    icon: IconName,
+                    label: String,
+                    keys: Option<&'static str>,
+                    enabled: bool| {
+            h_flex()
+                .id(id)
+                .h(px(28.))
+                .px(px(8.))
+                .gap(px(8.))
+                .rounded(px(5.))
+                .when(enabled, |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.bg(colors.element_hover))
+                })
+                .when(!enabled, |this| this.opacity(0.45))
+                .child(Icon::new(icon).size(IconSize::XSmall).color(if enabled {
+                    Color::Default
+                } else {
+                    Color::Muted
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(Label::new(label).size(LabelSize::Small)),
+                )
+                .children(keys.map(KeyHint::new))
+        };
+
+        let rename = item(
+            "chat-menu-rename",
+            IconName::Pencil,
+            t!("hub-rename"),
+            None,
+            true,
+        )
+        .on_click(cx.listener({
+            let chat = chat.clone();
+            let workspace = workspace.clone();
+            move |this, _, window, cx| {
+                this.chat_actions_menu = None;
+                let sidebar_visible = this.docks.dock(DockSide::Left).open
+                    && this.docks.dock(DockSide::Left).active == Some(PanelKind::Sessions);
+                let visible_row = sidebar_visible
+                    .then(|| {
+                        this.workspaces
+                            .iter()
+                            .find(|entry| entry.path == workspace && entry.expanded)
+                            .and_then(|entry| {
+                                this.session_rows(entry, cx)
+                                    .into_iter()
+                                    .find(|row| row.open_chat.as_ref() == Some(&chat))
+                            })
+                    })
+                    .flatten();
+                if let Some(row) = visible_row {
+                    this.start_rename(row, window, cx);
+                } else {
+                    chat.update(cx, |chat, cx| chat.prefill_rename(window, cx));
+                }
+                cx.notify();
+            }
+        }));
+
+        let compact = item(
+            "chat-menu-compact",
+            IconName::Compact,
+            t!("chat-compact-context"),
+            Some("⌘⇧C"),
+            can_compact,
+        )
+        .when(can_compact, |this| {
+            this.on_click(cx.listener({
+                let chat = chat.clone();
+                move |this, _, _, cx| {
+                    this.chat_actions_menu = None;
+                    chat.update(cx, |chat, cx| chat.compact_now(cx));
+                    cx.notify();
+                }
+            }))
+        });
+
+        let clone = item(
+            "chat-menu-clone",
+            IconName::Fork,
+            t!("chat-menu-clone"),
+            None,
+            can_clone,
+        )
+        .when(can_clone, |this| {
+            this.on_click(cx.listener({
+                let chat = chat.clone();
+                move |this, _, window, cx| {
+                    this.chat_actions_menu = None;
+                    chat.update(cx, |chat, cx| chat.clone_session(window, cx));
+                    cx.notify();
+                }
+            }))
+        });
+
+        let export = item(
+            "chat-menu-export",
+            IconName::File,
+            t!("chat-menu-export-html"),
+            None,
+            true,
+        )
+        .on_click(cx.listener({
+            let chat = chat.clone();
+            move |this, _, window, cx| {
+                this.chat_actions_menu = None;
+                chat.update(cx, |chat, cx| chat.export_html(window, cx));
+                cx.notify();
+            }
+        }));
+
+        let copy = item(
+            "chat-menu-copy-last",
+            IconName::Copy,
+            t!("chat-menu-copy-last"),
+            None,
+            true,
+        )
+        .on_click(cx.listener({
+            let chat = chat.clone();
+            move |this, _, window, cx| {
+                this.chat_actions_menu = None;
+                chat.update(cx, |chat, cx| chat.copy_last_answer(window, cx));
+                cx.notify();
+            }
+        }));
+
+        let info = item(
+            "chat-menu-info",
+            IconName::Info,
+            t!("chat-menu-session-info"),
+            None,
+            true,
+        )
+        .on_click(cx.listener({
+            let chat = chat.clone();
+            move |this, _, window, cx| {
+                this.chat_actions_menu = None;
+                chat.update(cx, |chat, cx| chat.show_session_stats(window, cx));
+                cx.notify();
+            }
+        }));
+
+        let new_session = item(
+            "chat-menu-new",
+            IconName::Plus,
+            t!("hub-new-session"),
+            Some("⌘N"),
+            true,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.chat_actions_menu = None;
+            this.start_chat(&workspace, None, cx);
+        }));
+
+        Some(
+            deferred(
+                anchored().position(position).child(
+                    v_flex()
+                        .id("chat-actions-menu")
+                        .w(px(230.))
+                        .p(px(4.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.elevated_surface_background)
+                        .shadow_lg()
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.chat_actions_menu = None;
+                            cx.notify();
+                        }))
+                        .child(rename)
+                        .child(compact)
+                        .child(clone)
+                        .child(export)
+                        .child(copy)
+                        .child(info)
+                        .child(div().my(px(4.)).h(px(1.)).bg(colors.border_variant))
+                        .child(new_session),
+                ),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 
     /// What the macOS menu bar holds, for platforms without one.
@@ -4912,9 +5136,62 @@ impl HubView {
                         t!("settings-code-size-about").into(),
                         stepper("buffer_font_size", current.buffer_font_size, cx),
                     ))
+                    .child(group(t!("settings-behavior").into()))
+                    .child(row(
+                        t!("settings-notify-on-complete").into(),
+                        t!("settings-notify-on-complete-about").into(),
+                        self.render_setting_switch(
+                            "notify_on_complete",
+                            current.notify_on_complete,
+                            cx,
+                        ),
+                    ))
+                    .child(row(
+                        t!("settings-auto-update").into(),
+                        t!("settings-auto-update-about").into(),
+                        self.render_setting_switch("auto_update", current.auto_update, cx),
+                    ))
                     .children(plugin_rows),
             )
             .child(Scrollbar::new("settings-scrollbar", page.scroll.clone()))
+            .into_any_element()
+    }
+
+    /// Boolean toggle switch for a top-level app setting.
+    fn render_setting_switch(
+        &self,
+        key: &'static str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        div()
+            .id(ElementId::Name(format!("app-setting:{key}").into()))
+            .w(px(34.))
+            .h(px(20.))
+            .p(px(2.))
+            .flex()
+            .items_center()
+            .when(on, |this| this.justify_end())
+            .rounded_full()
+            .border_1()
+            .cursor_pointer()
+            .map(|this| {
+                if on {
+                    this.bg(colors.text_accent).border_color(colors.text_accent)
+                } else {
+                    this.bg(colors.element_background)
+                        .border_color(colors.border)
+                }
+            })
+            .child(div().size(px(14.)).rounded_full().bg(if on {
+                colors.editor_background
+            } else {
+                colors.icon_muted
+            }))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                settings::set(cx, key, json!(!on));
+            }))
             .into_any_element()
     }
 
@@ -5478,13 +5755,46 @@ impl HubView {
                             .color(Color::Placeholder),
                     )
                     .child(
-                        div().min_w(px(0.)).child(
-                            Label::new(chat.title())
-                                .size(LabelSize::Small)
-                                .weight(FontWeight::MEDIUM)
-                                .color(text_color)
-                                .truncate(),
-                        ),
+                        h_flex()
+                            .id("title-session-actions")
+                            .min_w(px(0.))
+                            .h(px(24.))
+                            .px(px(6.))
+                            .gap(px(4.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .when(self.chat_actions_menu.is_some(), |this| {
+                                this.bg(colors.ghost_element_selected)
+                            })
+                            .hover(|style| style.bg(colors.ghost_element_hover))
+                            .tooltip(Tooltip::text(t!("titlebar-session-actions")))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
+                            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                                if this.chat_actions_menu.is_some() {
+                                    this.chat_actions_menu = None;
+                                } else {
+                                    let click = event.position();
+                                    this.chat_actions_menu =
+                                        Some(point(click.x, click.y + px(16.)));
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div().min_w(px(0.)).child(
+                                    Label::new(chat.title())
+                                        .size(LabelSize::Small)
+                                        .weight(FontWeight::MEDIUM)
+                                        .color(text_color)
+                                        .truncate(),
+                                ),
+                            )
+                            .child(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
                     )
                     .into_any_element();
                 let status = match chat.status() {
@@ -6047,6 +6357,10 @@ impl Render for HubView {
                 .children(
                     self.app_menu
                         .map(|position| self.render_app_menu(position, cx)),
+                )
+                .children(
+                    self.chat_actions_menu
+                        .and_then(|position| self.render_chat_actions_menu(position, cx)),
                 );
         crate::window_frame::decorate(content, window, cx)
     }

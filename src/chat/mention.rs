@@ -453,6 +453,16 @@ fn build_entries(files: Vec<String>, extra_dirs: Vec<String>) -> Vec<MentionEntr
     entries
 }
 
+/// Extracts the path inside a `@path` or `@"path with spaces"` token.
+pub(crate) fn parse_mention_path(token: &str) -> &str {
+    let rest = token.strip_prefix('@').unwrap_or(token);
+    if let Some(quoted) = rest.strip_prefix('"') {
+        quoted.strip_suffix('"').unwrap_or(quoted)
+    } else {
+        rest
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,5 +588,10 @@ mod tests {
         assert_eq!(extract("Typing @\"my notes"), vec!["@\"my notes"]);
         assert_eq!(extract("привет @src/chat.rs 你好"), vec!["@src/chat.rs"]);
         assert!(extract("Email user@example.com or bare @ or @\"\" or @@foo").is_empty());
+        assert_eq!(parse_mention_path("@src/chat.rs"), "src/chat.rs");
+        assert_eq!(
+            parse_mention_path("@\"docs/my notes.md\""),
+            "docs/my notes.md"
+        );
     }
 }

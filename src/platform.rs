@@ -780,6 +780,56 @@ fn strip_verbatim(text: &str) -> Option<String> {
     })
 }
 
+/// Sends a best-effort desktop notification. Call from a background thread so
+/// spawning an OS notification helper never blocks the UI thread.
+pub fn send_notification(title: &str, body: &str) {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut command = std::process::Command::new("notify-send");
+        command.args(["--app-name=Pi GPUI", "--", title, body]);
+        let _ = command.status();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = std::process::Command::new("osascript");
+        command.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 2 of argv) with title (item 1 of argv)",
+            "-e",
+            "end run",
+            "--",
+            title,
+            body,
+        ]);
+        let _ = command.status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut command = std::process::Command::new("powershell");
+        hide_console(&mut command);
+        command
+            .env("PI_GPUI_NOTIFY_TITLE", title)
+            .env("PI_GPUI_NOTIFY_BODY", body)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 $n = New-Object System.Windows.Forms.NotifyIcon; \
+                 $n.Icon = [System.Drawing.SystemIcons]::Information; \
+                 $n.BalloonTipTitle = $env:PI_GPUI_NOTIFY_TITLE; \
+                 $n.BalloonTipText = $env:PI_GPUI_NOTIFY_BODY; \
+                 $n.Visible = $true; \
+                 $n.ShowBalloonTip(5000); \
+                 Start-Sleep -Seconds 6; \
+                 $n.Dispose()",
+            ]);
+        let _ = command.status();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -15,6 +15,7 @@ mod automation;
 mod chat;
 mod diff;
 mod dock;
+mod drafts;
 mod file_tree;
 mod file_view;
 mod highlight;
@@ -126,6 +127,7 @@ fn main() {
     });
     app.run(move |cx: &mut App| {
         settings::init(cx);
+        drafts::init(cx);
         text_input::bind_keys(cx);
         chat::bind_keys(cx);
         file_tree::bind_keys(cx);
