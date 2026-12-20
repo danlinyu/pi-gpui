@@ -17,7 +17,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::chat::{ChatEvent, ChatStatus, ChatView, DetailsExpanded, TreePreviewHeight};
-use crate::diff::DiffPanel;
+use crate::diff::{DiffEvent, DiffPanel};
 use crate::dock::{DockSide, Docks, PanelKind};
 use crate::file_tree::{FilesEvent, FilesPanel};
 use crate::file_view::FileView;
@@ -62,11 +62,19 @@ actions!(
         ToggleSearchRegex,
         IncreaseTextSize,
         DecreaseTextSize,
-        ResetTextSize
+        ResetTextSize,
+        OpenCommandPalette,
+        OpenQuickFile,
+        PaletteUp,
+        PaletteDown,
+        PaletteConfirm,
+        PaletteClose
     ]
 );
 
 mod login;
+mod palette_view;
+mod resources_page;
 mod search;
 mod setups_page;
 
@@ -153,6 +161,28 @@ pub fn bind_keys(cx: &mut App) {
             &crate::keys::binding("cmd-shift-f"),
             SearchSessions,
             Some(KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            &crate::keys::binding("cmd-k"),
+            OpenCommandPalette,
+            Some(KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            &crate::keys::binding("cmd-p"),
+            OpenQuickFile,
+            Some(KEY_CONTEXT),
+        ),
+        KeyBinding::new("up", PaletteUp, Some(crate::palette::PALETTE_CONTEXT)),
+        KeyBinding::new("down", PaletteDown, Some(crate::palette::PALETTE_CONTEXT)),
+        KeyBinding::new(
+            "enter",
+            PaletteConfirm,
+            Some(crate::palette::PALETTE_CONTEXT),
+        ),
+        KeyBinding::new(
+            "escape",
+            PaletteClose,
+            Some(crate::palette::PALETTE_CONTEXT),
         ),
         KeyBinding::new("escape", CloseSessionSearch, Some(search::SEARCH_CONTEXT)),
         KeyBinding::new(
@@ -439,6 +469,10 @@ pub struct HubView {
     search: Option<search::SearchPage>,
     /// The search page replaces the main area.
     search_open: bool,
+    /// Command Palette (⌘K) and Quick File Open (⌘P) floating overlay.
+    palette: Option<crate::palette::CommandPalette>,
+    /// Extensions, skills, MCP servers, and local model status shown in Settings.
+    resources: resources_page::ResourcesState,
     /// Files opened from the Files panel; each keeps its tab until closed.
     file_tabs: Vec<OpenFile>,
     /// The file tab on screen, if any.
@@ -577,11 +611,11 @@ impl HubView {
             cx.observe(&AutoUpdater::global(cx), |this, updater, cx| {
                 let result = updater.update(cx, |updater, _| updater.take_manual_result());
                 if let Some(result) = result {
-                    let current = updater.read(cx).current_version();
                     this.notice = match result {
-                        UpdateStatus::UpToDate | UpdateStatus::Idle => {
-                            Some((t!("hub-up-to-date", version = current), Color::Default))
-                        }
+                        UpdateStatus::UpToDate | UpdateStatus::Idle => Some((
+                            t!("hub-up-to-date", version = env!("CARGO_PKG_VERSION")),
+                            Color::Default,
+                        )),
                         UpdateStatus::Ready(version) => {
                             Some((t!("hub-update-ready", version = version), Color::Default))
                         }
@@ -595,7 +629,24 @@ impl HubView {
             }),
         ];
         let docks = state_path.as_deref().map(load_docks).unwrap_or_default();
-        let diff_panel = cx.new(|_| DiffPanel::new());
+        let diff_panel = cx.new(DiffPanel::new);
+        cx.subscribe(
+            &diff_panel,
+            |this: &mut Self, _, event: &DiffEvent, cx| match event {
+                DiffEvent::OpenFile(path) => this.open_file(path.clone(), cx),
+                DiffEvent::AskAgent(prompt) => {
+                    if let Some(chat) = this.active_chat.clone() {
+                        let prompt = prompt.clone();
+                        chat.update(cx, |chat, cx| chat.send_or_queue_prompt(prompt, cx));
+                        this.activate(chat, cx);
+                    }
+                }
+                DiffEvent::Changed => {
+                    this.refresh_files(cx);
+                }
+            },
+        )
+        .detach();
         let files_panel = cx.new(FilesPanel::new);
         cx.subscribe(
             &files_panel,
@@ -652,6 +703,8 @@ impl HubView {
             pending_login: None,
             search: None,
             search_open: false,
+            palette: None,
+            resources: resources_page::ResourcesState::default(),
             file_tabs: Vec::new(),
             active_file: None,
             focus_active_file: false,
@@ -4399,6 +4452,7 @@ impl HubView {
             };
         self.search_open = false;
         self.settings_active = true;
+        self.refresh_pi_resources(cx);
         if self.settings_page.is_none() {
             self.settings_page = Some(SettingsPage {
                 ui_font: text_field(settings.ui_font_family.clone(), ".SystemUIFont", cx),
@@ -4988,11 +5042,30 @@ impl HubView {
                     .min_w(px(0.))
                     .gap(px(2.))
                     .child(
-                        div()
-                            .text_size(px(20.))
-                            .line_height(px(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(t!("settings-title")),
+                        h_flex()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(20.))
+                                    .line_height(px(28.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(t!("settings-title")),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(colors.border_variant)
+                                    .bg(colors.element_background)
+                                    .child(
+                                        Label::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Muted)
+                                            .monospace(),
+                                    ),
+                            ),
                     )
                     .child(
                         Label::new(t!("settings-about", file = path_label))
@@ -5151,6 +5224,7 @@ impl HubView {
                         t!("settings-auto-update-about").into(),
                         self.render_setting_switch("auto_update", current.auto_update, cx),
                     ))
+                    .child(self.render_pi_resources_section(cx))
                     .children(plugin_rows),
             )
             .child(Scrollbar::new("settings-scrollbar", page.scroll.clone()))
@@ -5965,6 +6039,13 @@ impl HubView {
                     .children(plugin_statuses)
                     .children(status)
                     .children(self.render_update_chip(cx))
+                    .child(
+                        IconButton::new("command-palette", IconName::Search)
+                            .tooltip(Tooltip::with_keys(t!("titlebar-command-palette"), "⌘K"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_palette(crate::palette::PaletteMode::Commands, window, cx)
+                            })),
+                    )
                     .when_some(
                         (!file_shown).then(|| self.active_chat.clone()).flatten(),
                         |this, chat| {
@@ -6163,8 +6244,10 @@ impl Render for HubView {
             self.panels_follow = active_id;
             cx.defer_in(window, |this, _, cx| this.refresh_visible_panels(cx));
         }
+        self.sync_palette_before_render(cx);
         let colors = cx.theme().colors.clone();
-        self.animation.set_active(self.sidebar_is_animating(cx), cx);
+        self.animation
+            .set_active(self.sidebar_is_animating(cx) || self.resources.loading, cx);
 
         let notice = self.notice.clone().map(|(message, color)| {
             let (icon, background, border) = match color {
@@ -6252,6 +6335,8 @@ impl Render for HubView {
                 .on_action(cx.listener(Self::select_session))
                 .on_action(cx.listener(Self::open_settings))
                 .on_action(cx.listener(Self::open_session_search))
+                .on_action(cx.listener(Self::open_command_palette))
+                .on_action(cx.listener(Self::open_quick_file))
                 .on_action(cx.listener(Self::toggle_left_dock))
                 .on_action(cx.listener(Self::toggle_right_dock))
                 .on_action(cx.listener(Self::toggle_files))
@@ -6361,7 +6446,8 @@ impl Render for HubView {
                 .children(
                     self.chat_actions_menu
                         .and_then(|position| self.render_chat_actions_menu(position, cx)),
-                );
+                )
+                .children(self.render_command_palette(cx));
         crate::window_frame::decorate(content, window, cx)
     }
 }

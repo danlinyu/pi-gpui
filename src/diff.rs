@@ -1,20 +1,23 @@
 //! The Changes panel: `git diff` of the active session's project against
-//! HEAD, untracked files included. Read-only; git is run directly with
-//! separate arguments, never through a shell.
+//! HEAD, untracked files included, with safe per-file stage/unstage/discard,
+//! review prompts, and a compact commit box. Git commands run directly with
+//! separate arguments on a background thread, never through a shell.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use gpui::{
-    AnyElement, Context, ElementId, FontWeight, HighlightStyle, Hsla, ScrollHandle, StyledText,
-    Task, Window, div, px,
+    AnyElement, Context, ElementId, Entity, EventEmitter, FontWeight, HighlightStyle, Hsla,
+    MouseButton, ScrollHandle, StyledText, Subscription, Task, Window, div, px,
 };
 
+use crate::chat::Submit;
 use crate::sessions;
 use crate::settings::Settings;
+use crate::text_input::TextInput;
 use crate::ui::prelude::*;
 use crate::ui::{AnimationTicker, SyntaxColors};
 
@@ -23,6 +26,13 @@ use crate::ui::{AnimationTicker, SyntaxColors};
 const MAX_LINES_PER_FILE: usize = 1_500;
 /// Untracked files larger than this are listed without content.
 const MAX_UNTRACKED_BYTES: u64 = 512 * 1024;
+
+pub enum DiffEvent {
+    OpenFile(PathBuf),
+    AskAgent(String),
+    /// A git write operation (stage, discard, commit) changed repository state.
+    Changed,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileStatus {
@@ -82,6 +92,8 @@ pub struct FileDiff {
     pub path: String,
     pub old_path: Option<String>,
     pub status: FileStatus,
+    pub staged: bool,
+    pub unstaged: bool,
     pub binary: bool,
     pub additions: usize,
     pub deletions: usize,
@@ -91,6 +103,8 @@ pub struct FileDiff {
 #[derive(Clone, Debug)]
 pub struct Changes {
     pub root: PathBuf,
+    pub branch: Option<String>,
+    pub has_head: bool,
     pub files: Vec<FileDiff>,
 }
 
@@ -108,21 +122,49 @@ pub struct DiffPanel {
     state: State,
     /// A refresh is in flight while the previous result stays on screen.
     refreshing: bool,
+    /// A git write operation (stage/unstage/discard/commit) is running.
+    busy: bool,
+    /// Inline confirmation before discarding changes to a file.
+    confirm_discard: Option<FileDiff>,
+    /// Short feedback message from the last git action.
+    notice: Option<(String, Color)>,
+    commit_input: Entity<TextInput>,
+    _commit_subscription: Subscription,
+    _language_subscription: Subscription,
     expanded: HashSet<String>,
     scroll: ScrollHandle,
     _task: Task<()>,
+    _action_task: Task<()>,
     animation: AnimationTicker,
 }
 
+impl EventEmitter<DiffEvent> for DiffPanel {}
+
 impl DiffPanel {
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let commit_input =
+            cx.new(|cx| TextInput::single_line(t!("changes-commit-placeholder"), cx));
+        let commit_subscription = cx.observe(&commit_input, |_, _, cx| cx.notify());
+        let language_subscription = cx.observe_global::<crate::i18n::UserLanguages>(|this, cx| {
+            this.commit_input.update(cx, |input, cx| {
+                input.set_placeholder(t!("changes-commit-placeholder"), cx)
+            });
+            cx.notify();
+        });
         Self {
             workspace: None,
             state: State::NoProject,
             refreshing: false,
+            busy: false,
+            confirm_discard: None,
+            notice: None,
+            commit_input,
+            _commit_subscription: commit_subscription,
+            _language_subscription: language_subscription,
             expanded: HashSet::new(),
             scroll: ScrollHandle::new(),
             _task: Task::ready(()),
+            _action_task: Task::ready(()),
             animation: AnimationTicker::default(),
         }
     }
@@ -134,13 +176,17 @@ impl DiffPanel {
         }
         self.workspace = workspace;
         self.expanded.clear();
+        self.confirm_discard = None;
+        self.notice = None;
         self.state = if self.workspace.is_some() {
             State::Loading
         } else {
             State::NoProject
         };
         self._task = Task::ready(());
+        self._action_task = Task::ready(());
         self.refreshing = false;
+        self.busy = false;
         cx.notify();
         true
     }
@@ -187,8 +233,16 @@ impl DiffPanel {
         }
         let additions: usize = changes.files.iter().map(|file| file.additions).sum();
         let deletions: usize = changes.files.iter().map(|file| file.deletions).sum();
+        let staged = changes.files.iter().filter(|file| file.staged).count();
         let files = t!("changes-files", count = changes.files.len());
-        Some(format!("{files}  +{additions} −{deletions}"))
+        if staged > 0 {
+            let staged_part = t!("changes-staged-count", count = staged);
+            Some(format!(
+                "{files} · {staged_part}  +{additions} −{deletions}"
+            ))
+        } else {
+            Some(format!("{files}  +{additions} −{deletions}"))
+        }
     }
 
     fn toggle_file(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -196,6 +250,189 @@ impl DiffPanel {
             self.expanded.insert(path.to_string());
         }
         cx.notify();
+    }
+
+    fn run_git_action<F>(&mut self, work: F, clear_commit_on_ok: bool, cx: &mut Context<Self>)
+    where
+        F: FnOnce() -> Result<Option<String>, String> + Send + 'static,
+    {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.confirm_discard = None;
+        let task = cx.background_spawn(async move { work() });
+        self._action_task = cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(message) => {
+                        this.notice = message.map(|text| (text, Color::Success));
+                        if clear_commit_on_ok {
+                            this.commit_input.update(cx, |input, cx| input.clear(cx));
+                        }
+                        cx.emit(DiffEvent::Changed);
+                        this.refresh(cx);
+                    }
+                    Err(error) => {
+                        this.notice = Some((error, Color::Error));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    fn stage_file(&mut self, path: String, old_path: Option<String>, cx: &mut Context<Self>) {
+        let State::Loaded(changes) = &self.state else {
+            return;
+        };
+        let root = changes.root.clone();
+        self.run_git_action(
+            move || {
+                stage_path(&root, &path, old_path.as_deref())?;
+                Ok(None)
+            },
+            false,
+            cx,
+        );
+    }
+
+    fn unstage_file(&mut self, path: String, old_path: Option<String>, cx: &mut Context<Self>) {
+        let State::Loaded(changes) = &self.state else {
+            return;
+        };
+        let root = changes.root.clone();
+        let has_head = changes.has_head;
+        self.run_git_action(
+            move || {
+                unstage_path(&root, &path, old_path.as_deref(), has_head)?;
+                Ok(None)
+            },
+            false,
+            cx,
+        );
+    }
+
+    fn stage_all(&mut self, cx: &mut Context<Self>) {
+        let State::Loaded(changes) = &self.state else {
+            return;
+        };
+        let root = changes.root.clone();
+        self.run_git_action(
+            move || {
+                git(&root, &["add", "-A"]).map_err(GitError::message)?;
+                Ok(None)
+            },
+            false,
+            cx,
+        );
+    }
+
+    fn unstage_all(&mut self, cx: &mut Context<Self>) {
+        let State::Loaded(changes) = &self.state else {
+            return;
+        };
+        let root = changes.root.clone();
+        let has_head = changes.has_head;
+        self.run_git_action(
+            move || {
+                if has_head {
+                    git(&root, &["reset", "-q", "HEAD"]).map_err(GitError::message)?;
+                } else {
+                    git(&root, &["rm", "--cached", "-q", "-r", "."]).map_err(GitError::message)?;
+                }
+                Ok(None)
+            },
+            false,
+            cx,
+        );
+    }
+
+    fn confirm_discard_now(&mut self, cx: &mut Context<Self>) {
+        let State::Loaded(changes) = &self.state else {
+            return;
+        };
+        let Some(file) = self.confirm_discard.take() else {
+            return;
+        };
+        let root = changes.root.clone();
+        let has_head = changes.has_head;
+        self.run_git_action(
+            move || {
+                discard_path(&root, &file, has_head)?;
+                Ok(None)
+            },
+            false,
+            cx,
+        );
+    }
+
+    fn commit(&mut self, cx: &mut Context<Self>) {
+        let State::Loaded(changes) = &self.state else {
+            return;
+        };
+        let staged_count = changes.files.iter().filter(|file| file.staged).count();
+        if staged_count == 0 {
+            self.notice = Some((t!("changes-stage-before-commit"), Color::Warning));
+            cx.notify();
+            return;
+        }
+        let message = self.commit_input.read(cx).text().trim().to_string();
+        if message.is_empty() {
+            return;
+        }
+        let root = changes.root.clone();
+        self.run_git_action(
+            move || {
+                git(&root, &["commit", "-m", &message]).map_err(GitError::message)?;
+                let hash = git(&root, &["rev-parse", "--short", "HEAD"])
+                    .ok()
+                    .map(|out| out.trim().to_string())
+                    .filter(|hash| !hash.is_empty());
+                let notice = match hash {
+                    Some(hash) => t!("changes-committed-hash", hash = hash),
+                    None => t!("changes-committed"),
+                };
+                Ok(Some(notice))
+            },
+            true,
+            cx,
+        );
+    }
+
+    fn suggest_commit(&mut self, cx: &mut Context<Self>) {
+        let State::Loaded(changes) = &self.state else {
+            return;
+        };
+        let suggestion = suggest_commit_message(&changes.files);
+        if !suggestion.is_empty() {
+            self.commit_input
+                .update(cx, |input, cx| input.set_text(suggestion, cx));
+            cx.notify();
+        }
+    }
+
+    fn ask_agent_review_file(&self, path: &str, cx: &mut Context<Self>) {
+        let mention = if path.contains(char::is_whitespace) {
+            format!("@\"{path}\"")
+        } else {
+            format!("@{path}")
+        };
+        let prompt = format!(
+            "Review my uncommitted git diff in {mention} for bugs, edge cases, and suggested fixes."
+        );
+        cx.emit(DiffEvent::AskAgent(prompt));
+    }
+
+    fn ask_agent_review_all(&self, cx: &mut Context<Self>) {
+        cx.emit(DiffEvent::AskAgent(
+            "Review all uncommitted git changes in this repository for bugs, regressions, and suggested improvements."
+                .to_string(),
+        ));
     }
 
     fn render_message(&self, message: String) -> AnyElement {
@@ -221,7 +458,7 @@ impl DiffPanel {
             Some((directory, name)) => (format!("{directory}/"), name.to_string()),
             None => (String::new(), file.path.clone()),
         };
-        let path = file.path.clone();
+        let toggle_path = file.path.clone();
         let full_path = root.join(&file.path);
         let tooltip = match &file.old_path {
             Some(old_path) => t!("changes-renamed-from", path = old_path),
@@ -231,17 +468,27 @@ impl DiffPanel {
                 sessions::display_path(&full_path)
             ),
         };
+        let can_open = file.status != FileStatus::Deleted;
+        let show_stage = !file.staged || file.unstaged;
+        let show_unstage = file.staged;
+        let stage_path_arg = file.path.clone();
+        let stage_old_arg = file.old_path.clone();
+        let unstage_path_arg = file.path.clone();
+        let unstage_old_arg = file.old_path.clone();
+        let review_path = file.path.clone();
+        let discard_target = file.clone();
 
         let header = h_flex()
             .id(ElementId::Name(format!("diff-file:{}", file.path).into()))
             .h(px(28.))
-            .px(px(8.))
-            .gap(px(6.))
+            .pl(px(6.))
+            .pr(px(4.))
+            .gap(px(5.))
             .rounded(px(5.))
             .cursor_pointer()
             .hover(|style| style.bg(colors.element_hover))
             .tooltip(Tooltip::text(tooltip))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(&path, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(&toggle_path, cx)))
             .child(
                 Icon::new(if expanded {
                     IconName::ChevronDown
@@ -259,6 +506,9 @@ impl DiffPanel {
                         .color(file.status.color()),
                 ),
             )
+            .when(file.staged, |this| {
+                this.child(Indicator::dot(Color::Success))
+            })
             .child(
                 h_flex()
                     .flex_1()
@@ -292,7 +542,97 @@ impl DiffPanel {
                         .size(LabelSize::XSmall)
                         .color(Color::Error),
                 )
-            });
+            })
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(1.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(can_open, |this| {
+                        this.child(
+                            IconButton::new(
+                                ElementId::Name(format!("diff-open:{}", file.path).into()),
+                                IconName::File,
+                            )
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .tooltip(Tooltip::text(t!("chat-open-file")))
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.emit(DiffEvent::OpenFile(full_path.clone()));
+                                },
+                            )),
+                        )
+                    })
+                    .when(show_stage, |this| {
+                        this.child(
+                            IconButton::new(
+                                ElementId::Name(format!("diff-stage:{}", file.path).into()),
+                                IconName::Plus,
+                            )
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .disabled(self.busy)
+                            .tooltip(Tooltip::text(t!("changes-stage-file")))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.stage_file(
+                                        stage_path_arg.clone(),
+                                        stage_old_arg.clone(),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
+                    })
+                    .when(show_unstage, |this| {
+                        this.child(
+                            IconButton::new(
+                                ElementId::Name(format!("diff-unstage:{}", file.path).into()),
+                                IconName::Dash,
+                            )
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .disabled(self.busy)
+                            .tooltip(Tooltip::text(t!("changes-unstage-file")))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.unstage_file(
+                                        unstage_path_arg.clone(),
+                                        unstage_old_arg.clone(),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        IconButton::new(
+                            ElementId::Name(format!("diff-review:{}", file.path).into()),
+                            IconName::Sparkle,
+                        )
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::XSmall)
+                        .tooltip(Tooltip::text(t!("changes-ask-review")))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ask_agent_review_file(&review_path, cx);
+                        })),
+                    )
+                    .child(
+                        IconButton::new(
+                            ElementId::Name(format!("diff-discard:{}", file.path).into()),
+                            IconName::Rewind,
+                        )
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::XSmall)
+                        .disabled(self.busy)
+                        .tooltip(Tooltip::text(t!("changes-discard-file")))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_discard = Some(discard_target.clone());
+                            cx.notify();
+                        })),
+                    ),
+            );
 
         let body = expanded.then(|| self.render_file_lines(file, cx));
         v_flex().child(header).children(body).into_any_element()
@@ -402,13 +742,106 @@ impl DiffPanel {
             })
             .into_any_element()
     }
+
+    fn render_commit_box(&self, changes: &Changes, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if changes.files.is_empty() {
+            return None;
+        }
+        let colors = cx.theme().colors.clone();
+        let staged = changes.files.iter().filter(|file| file.staged).count();
+        let has_message = !self.commit_input.read(cx).text().trim().is_empty();
+        let can_commit = staged > 0 && has_message && !self.busy;
+        let commit_label = if staged > 0 {
+            t!("changes-commit-staged", count = staged)
+        } else {
+            t!("changes-commit")
+        };
+
+        Some(
+            v_flex()
+                .flex_none()
+                .gap(px(6.))
+                .p(px(8.))
+                .border_t_1()
+                .border_color(colors.border_variant)
+                .bg(colors.panel_background)
+                .on_action(cx.listener(|this, _: &Submit, _, cx| this.commit(cx)))
+                .child(
+                    div()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.editor_background)
+                        .child(self.commit_input.clone()),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            div().flex_1().min_w(px(0.)).child(
+                                Label::new(if staged > 0 {
+                                    t!("changes-staged-count", count = staged)
+                                } else {
+                                    t!("changes-none-staged")
+                                })
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                                .truncate(),
+                            ),
+                        )
+                        .child(
+                            IconButton::new("suggest-commit", IconName::Sparkle)
+                                .size(ButtonSize::Compact)
+                                .icon_size(IconSize::XSmall)
+                                .disabled(self.busy)
+                                .tooltip(Tooltip::text(t!("changes-suggest-commit")))
+                                .on_click(cx.listener(|this, _, _, cx| this.suggest_commit(cx))),
+                        )
+                        .child(
+                            Button::new("commit-changes", commit_label)
+                                .size(ButtonSize::Default)
+                                .style(if can_commit {
+                                    ButtonStyle::Tinted(TintColor::Accent)
+                                } else {
+                                    ButtonStyle::Filled
+                                })
+                                .disabled(!can_commit)
+                                .loading(self.busy)
+                                .tooltip(Tooltip::text(if staged == 0 {
+                                    t!("changes-stage-before-commit")
+                                } else {
+                                    t!("changes-commit-tooltip")
+                                }))
+                                .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
 }
 
 impl Render for DiffPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let loading = matches!(self.state, State::Loading);
-        self.animation.set_active(loading || self.refreshing, cx);
+        self.animation
+            .set_active(loading || self.refreshing || self.busy, cx);
         let colors = cx.theme().colors.clone();
+        let (branch, has_files, any_unstaged, any_staged) = match &self.state {
+            State::Loaded(changes) => (
+                changes.branch.clone(),
+                !changes.files.is_empty(),
+                changes
+                    .files
+                    .iter()
+                    .any(|file| !file.staged || file.unstaged),
+                changes.files.iter().any(|file| file.staged),
+            ),
+            _ => (None, false, false, false),
+        };
+        let commit_box = match &self.state {
+            State::Loaded(changes) => self.render_commit_box(changes, cx),
+            _ => None,
+        };
         let content = match &self.state {
             State::NoProject => self.render_message(t!("changes-no-session")),
             State::Loading => h_flex()
@@ -454,11 +887,38 @@ impl Render for DiffPanel {
             h_flex()
                 .flex_none()
                 .h(px(30.))
-                .pl(px(12.))
+                .pl(px(10.))
                 .pr(px(6.))
                 .gap(px(6.))
                 .border_b_1()
                 .border_color(colors.border_variant)
+                .when_some(branch, |this, branch| {
+                    this.child(
+                        h_flex()
+                            .id("changes-branch-pill")
+                            .flex_none()
+                            .max_w(px(110.))
+                            .gap(px(4.))
+                            .px(px(5.))
+                            .h(px(20.))
+                            .rounded(px(4.))
+                            .bg(colors.element_background)
+                            .tooltip(Tooltip::text(t!("changes-branch", branch = branch)))
+                            .child(
+                                Icon::new(IconName::Fork)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Accent),
+                            )
+                            .child(
+                                div().min_w(px(0.)).child(
+                                    Label::new(branch)
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Default)
+                                        .truncate(),
+                                ),
+                            ),
+                    )
+                })
                 .child(
                     div().flex_1().min_w(px(0.)).child(
                         Label::new(self.summary().unwrap_or_else(|| t!("changes-title")))
@@ -467,6 +927,35 @@ impl Render for DiffPanel {
                             .truncate(),
                     ),
                 )
+                .when(any_unstaged, |this| {
+                    this.child(
+                        IconButton::new("stage-all-diff", IconName::Plus)
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .disabled(self.busy)
+                            .tooltip(Tooltip::text(t!("changes-stage-all")))
+                            .on_click(cx.listener(|this, _, _, cx| this.stage_all(cx))),
+                    )
+                })
+                .when(any_staged, |this| {
+                    this.child(
+                        IconButton::new("unstage-all-diff", IconName::Dash)
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .disabled(self.busy)
+                            .tooltip(Tooltip::text(t!("changes-unstage-all")))
+                            .on_click(cx.listener(|this, _, _, cx| this.unstage_all(cx))),
+                    )
+                })
+                .when(has_files, |this| {
+                    this.child(
+                        IconButton::new("review-all-diff", IconName::Sparkle)
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .tooltip(Tooltip::text(t!("changes-ask-review-all")))
+                            .on_click(cx.listener(|this, _, _, cx| this.ask_agent_review_all(cx))),
+                    )
+                })
                 .child(
                     IconButton::new("refresh-diff", IconName::Refresh)
                         .size(ButtonSize::Compact)
@@ -476,7 +965,80 @@ impl Render for DiffPanel {
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
         });
-        v_flex().size_full().children(toolbar).child(content)
+
+        let discard_banner = self.confirm_discard.as_ref().map(|file| {
+            v_flex()
+                .flex_none()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(colors.error.opacity(0.35))
+                .bg(colors.error_background)
+                .child(
+                    Label::new(t!("changes-discard-confirm", path = file.path))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Default),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            Button::new("confirm-discard", t!("changes-discard"))
+                                .size(ButtonSize::Compact)
+                                .style(ButtonStyle::Tinted(TintColor::Error))
+                                .disabled(self.busy)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.confirm_discard_now(cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("cancel-discard", t!("hub-cancel"))
+                                .size(ButtonSize::Compact)
+                                .style(ButtonStyle::Subtle)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_discard = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+        });
+
+        let notice_banner = self.notice.as_ref().map(|(text, color)| {
+            h_flex()
+                .flex_none()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(6.))
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .bg(colors.elevated_surface_background)
+                .child(
+                    div().flex_1().min_w(px(0.)).child(
+                        Label::new(text.clone())
+                            .size(LabelSize::XSmall)
+                            .color(*color)
+                            .truncate(),
+                    ),
+                )
+                .child(
+                    IconButton::new("dismiss-diff-notice", IconName::Close)
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::XSmall)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        })),
+                )
+        });
+
+        v_flex()
+            .size_full()
+            .children(toolbar)
+            .children(discard_banner)
+            .children(notice_banner)
+            .child(content)
+            .children(commit_box)
     }
 }
 
@@ -487,14 +1049,35 @@ fn load_changes(workspace: &Path) -> Result<Option<Changes>, String> {
         Err(GitError::Failed(_)) => return Ok(None),
         Err(GitError::Spawn(error)) => return Err(error),
     };
+    let branch = git(&root, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .or_else(|_| git(&root, &["rev-parse", "--short", "HEAD"]))
+        .ok()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
     // A fresh repository has no HEAD yet: compare with the empty tree.
-    let base = match git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
-        Ok(_) => "HEAD".to_string(),
-        Err(_) => git(&root, &["hash-object", "-t", "tree", "/dev/null"])
-            .map_err(GitError::message)?
-            .trim()
-            .to_string(),
+    let (has_head, base) = match git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
+        Ok(_) => (true, "HEAD".to_string()),
+        Err(_) => (
+            false,
+            git(&root, &["hash-object", "-t", "tree", "/dev/null"])
+                .map_err(GitError::message)?
+                .trim()
+                .to_string(),
+        ),
     };
+    let status_out = git(
+        &root,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+        ],
+    )
+    .unwrap_or_default();
+    let stage_map = parse_porcelain_z(&status_out);
+
     let diff = git(
         &root,
         &[
@@ -509,13 +1092,171 @@ fn load_changes(workspace: &Path) -> Result<Option<Changes>, String> {
     )
     .map_err(GitError::message)?;
     let mut files = parse_diff(&diff);
+    for file in &mut files {
+        if let Some(&(staged, unstaged)) = stage_map.get(&file.path) {
+            file.staged = staged;
+            file.unstaged = unstaged;
+        } else {
+            file.unstaged = true;
+        }
+    }
     let untracked = git(&root, &["ls-files", "--others", "--exclude-standard", "-z"])
         .map_err(GitError::message)?;
     for path in untracked.split('\0').filter(|path| !path.is_empty()) {
         files.push(untracked_file(&root, path));
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(Some(Changes { root, files }))
+    Ok(Some(Changes {
+        root,
+        branch,
+        has_head,
+        files,
+    }))
+}
+
+fn stage_path(root: &Path, path: &str, old_path: Option<&str>) -> Result<(), String> {
+    if let Some(old_path) = old_path {
+        git(root, &["add", "-A", "--", old_path, path]).map_err(GitError::message)?;
+    } else {
+        git(root, &["add", "-A", "--", path]).map_err(GitError::message)?;
+    }
+    Ok(())
+}
+
+fn unstage_path(
+    root: &Path,
+    path: &str,
+    old_path: Option<&str>,
+    has_head: bool,
+) -> Result<(), String> {
+    if has_head {
+        if let Some(old_path) = old_path {
+            git(root, &["reset", "-q", "HEAD", "--", old_path, path]).map_err(GitError::message)?;
+        } else {
+            git(root, &["reset", "-q", "HEAD", "--", path]).map_err(GitError::message)?;
+        }
+    } else {
+        git(root, &["rm", "--cached", "-q", "-r", "--", path]).map_err(GitError::message)?;
+    }
+    Ok(())
+}
+
+fn discard_path(root: &Path, file: &FileDiff, has_head: bool) -> Result<(), String> {
+    match file.status {
+        FileStatus::Untracked => remove_or_trash(&root.join(&file.path)),
+        FileStatus::Added => {
+            let _ = git(root, &["rm", "--cached", "-q", "-f", "--", &file.path]);
+            let full = root.join(&file.path);
+            if full.exists() {
+                remove_or_trash(&full)?;
+            }
+            Ok(())
+        }
+        FileStatus::Renamed => {
+            if let Some(old_path) = &file.old_path {
+                if has_head {
+                    git(root, &["reset", "-q", "HEAD", "--", old_path, &file.path])
+                        .map_err(GitError::message)?;
+                    git(root, &["checkout", "HEAD", "--", old_path]).map_err(GitError::message)?;
+                }
+                let full = root.join(&file.path);
+                if full.exists() {
+                    remove_or_trash(&full)?;
+                }
+                Ok(())
+            } else {
+                git(root, &["checkout", "HEAD", "--", &file.path]).map_err(GitError::message)?;
+                Ok(())
+            }
+        }
+        FileStatus::Modified | FileStatus::Deleted => {
+            if has_head {
+                git(root, &["checkout", "HEAD", "--", &file.path]).map_err(GitError::message)?;
+            } else {
+                git(root, &["checkout", "--", &file.path]).map_err(GitError::message)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn remove_or_trash(path: &Path) -> Result<(), String> {
+    if crate::platform::move_to_trash(path).is_ok() {
+        return Ok(());
+    }
+    if path.is_dir() {
+        fs::remove_dir_all(path).map_err(|error| error.to_string())
+    } else if path.exists() {
+        fs::remove_file(path).map_err(|error| error.to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// Parses `git status --porcelain=v1 -z` into `path -> (staged, unstaged)`.
+pub(crate) fn parse_porcelain_z(output: &str) -> HashMap<String, (bool, bool)> {
+    let mut map = HashMap::new();
+    let mut parts = output.split('\0');
+    while let Some(entry) = parts.next() {
+        let bytes = entry.as_bytes();
+        if bytes.len() < 4 || bytes[2] != b' ' {
+            continue;
+        }
+        let x = bytes[0] as char;
+        let y = bytes[1] as char;
+        let path = &entry[3..];
+        if matches!(x, 'R' | 'C') {
+            // Rename/copy emits a second NUL-terminated old path immediately after.
+            let _ = parts.next();
+        }
+        let staged = !matches!(x, ' ' | '?' | '!');
+        let unstaged = !matches!(y, ' ' | '!');
+        map.insert(path.to_string(), (staged, unstaged));
+    }
+    map
+}
+
+/// Produces a concise Conventional Commit draft from staged (or all) changed files.
+pub(crate) fn suggest_commit_message(files: &[FileDiff]) -> String {
+    let staged: Vec<&FileDiff> = files.iter().filter(|file| file.staged).collect();
+    let selected: Vec<&FileDiff> = if staged.is_empty() {
+        files.iter().collect()
+    } else {
+        staged
+    };
+    if selected.is_empty() {
+        return String::new();
+    }
+    let all_docs = selected.iter().all(|file| {
+        file.path.ends_with(".md") || file.path.starts_with("docs/") || file.path.ends_with(".ftl")
+    });
+    let all_tests = selected
+        .iter()
+        .all(|file| file.path.contains("test") || file.path.contains("spec"));
+    let all_new = selected
+        .iter()
+        .all(|file| matches!(file.status, FileStatus::Added | FileStatus::Untracked));
+    let kind = if all_docs {
+        "docs"
+    } else if all_tests {
+        "test"
+    } else if all_new {
+        "feat"
+    } else {
+        "chore"
+    };
+
+    let names: Vec<&str> = selected
+        .iter()
+        .map(|file| file.path.rsplit('/').next().unwrap_or(&file.path))
+        .collect();
+    let verb = if all_new { "add" } else { "update" };
+    match names.as_slice() {
+        [only] => format!("{kind}: {verb} {only}"),
+        [first, second] => format!("{kind}: {verb} {first} and {second}"),
+        [first, ..] => format!("{kind}: {verb} {first} and {} more files", names.len() - 1),
+        [] => String::new(),
+    }
 }
 
 enum GitError {
@@ -558,6 +1299,8 @@ fn untracked_file(root: &Path, path: &str) -> FileDiff {
         path: path.to_string(),
         old_path: None,
         status: FileStatus::Untracked,
+        staged: false,
+        unstaged: true,
         binary: false,
         additions: 0,
         deletions: 0,
@@ -599,6 +1342,8 @@ pub fn parse_diff(output: &str) -> Vec<FileDiff> {
                 path,
                 old_path: None,
                 status: FileStatus::Modified,
+                staged: false,
+                unstaged: false,
                 binary: false,
                 additions: 0,
                 deletions: 0,
@@ -813,5 +1558,51 @@ Binary files a/logo.png and b/logo.png differ
         assert_eq!(files[3].path, "c d.txt");
         assert_eq!(files[3].old_path.as_deref(), Some("a b.txt"));
         assert!(files[4].binary);
+    }
+
+    #[test]
+    fn parses_porcelain_staged_unstaged_and_renames() {
+        let out = "M  staged.rs\0 M unstaged.rs\0MM both.rs\0R  new name.rs\0old name.rs\0?? untracked.txt\0";
+        let map = parse_porcelain_z(out);
+        assert_eq!(map.get("staged.rs"), Some(&(true, false)));
+        assert_eq!(map.get("unstaged.rs"), Some(&(false, true)));
+        assert_eq!(map.get("both.rs"), Some(&(true, true)));
+        assert_eq!(map.get("new name.rs"), Some(&(true, false)));
+        assert!(!map.contains_key("old name.rs"));
+        assert_eq!(map.get("untracked.txt"), Some(&(false, true)));
+    }
+
+    #[test]
+    fn suggests_conventional_commit_messages() {
+        let make = |path: &str, status: FileStatus, staged: bool| FileDiff {
+            path: path.to_string(),
+            old_path: None,
+            status,
+            staged,
+            unstaged: !staged,
+            binary: false,
+            additions: 1,
+            deletions: 0,
+            lines: Vec::new(),
+        };
+        assert_eq!(
+            suggest_commit_message(&[make("src/drafts.rs", FileStatus::Added, true)]),
+            "feat: add drafts.rs"
+        );
+        assert_eq!(
+            suggest_commit_message(&[
+                make("docs/README.md", FileStatus::Modified, true),
+                make("src/ignored.rs", FileStatus::Modified, false),
+            ]),
+            "docs: update README.md"
+        );
+        assert_eq!(
+            suggest_commit_message(&[
+                make("src/a.rs", FileStatus::Modified, false),
+                make("src/b.rs", FileStatus::Modified, false),
+                make("src/c.rs", FileStatus::Modified, false),
+            ]),
+            "chore: update a.rs and 2 more files"
+        );
     }
 }

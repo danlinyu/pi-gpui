@@ -2498,6 +2498,24 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Sends a prompt immediately if idle, or queues it as a follow-up if busy.
+    pub fn send_or_queue_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
+        let message = prompt.trim();
+        if message.is_empty() || !matches!(self.connection, Connection::Ready(_)) {
+            return;
+        }
+        if self.running || self.pending_prompt {
+            self.enqueue_prompt(message.to_string());
+        } else {
+            self.send_prompt(message, false, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_shell_mode_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_shell_mode(window, cx);
+    }
+
     /// Opens `path` in a read-only file tab if it is a file, or reveals it in
     /// the OS file manager if it is a folder. Checked off the UI thread.
     fn open_workspace_path(&self, path: PathBuf, cx: &mut Context<Self>) {

@@ -41,7 +41,7 @@ const SKIPPED_NAMES: [&str; 11] = [
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct MentionEntry {
+pub(crate) struct MentionEntry {
     /// Relative path using `/` separators; directories end with `/`.
     pub path: SharedString,
     /// Last segment of the path (directories keep the trailing `/`).
@@ -248,7 +248,7 @@ pub(super) fn format_insertion(entry: &MentionEntry) -> String {
 /// Ranking: basename prefix, path prefix, basename substring, path substring,
 /// then fuzzy subsequence on the path. Empty queries return the pre-sorted
 /// shallow-first listing.
-pub(super) fn matching(entries: &[MentionEntry], query: &str) -> Vec<usize> {
+pub(crate) fn matching(entries: &[MentionEntry], query: &str) -> Vec<usize> {
     let normalized = query.replace('\\', "/").to_lowercase();
     if normalized.is_empty() {
         return (0..entries.len().min(MAX_RESULTS)).collect();
@@ -323,7 +323,7 @@ fn fuzzy_penalty(path: &str, query: &str) -> Option<usize> {
 ///
 /// Uses `git ls-files` inside a git work tree so `.gitignore` rules are
 /// respected automatically, falling back to a bounded directory walk.
-pub(super) fn list_workspace_files(workspace: &Path) -> Vec<MentionEntry> {
+pub(crate) fn list_workspace_files(workspace: &Path) -> Vec<MentionEntry> {
     if let Some(files) = git_files(workspace) {
         return build_entries(files, Vec::new());
     }
