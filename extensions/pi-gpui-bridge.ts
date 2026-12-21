@@ -12,13 +12,55 @@
  *    prompt cache lifetime, whether the provider bills a subscription, and
  *    plan limits from provider response headers. They are published as JSON
  *    through `setStatus("pi-gpui:usage", ...)`, which RPC forwards.
+ * 3. Execution guardrail mode (`auto` / `ask` / `plan`): the app sends
+ *    `/pi-gpui-mode <mode>` as an internal command; `ask` asks for confirmation
+ *    via `ctx.ui.confirm` before mutating tools (`edit`, `write`, `bash`,
+ *    `powershell`, custom tools) and `plan` blocks mutating tools altogether.
  */
 const STATUS_KEY = "pi-gpui:usage";
+const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 
 type PlanLimit = { windowMinutes: number; usedPercent: number; resetsAt?: number };
+type ExecutionMode = "auto" | "ask" | "plan";
 
 export default function (pi: any) {
 	let limits: { provider: string; limits: PlanLimit[] } | undefined;
+	let executionMode: ExecutionMode = "auto";
+
+	pi.registerCommand("pi-gpui-mode", {
+		description: "Internal: used by Pi GPUI to set Auto / Ask / Plan execution mode",
+		handler: async (args: string) => {
+			const next = args.trim().toLowerCase();
+			if (next === "auto" || next === "ask" || next === "plan") {
+				executionMode = next;
+			}
+		},
+	});
+
+	pi.on("tool_call", async (event: any, ctx: any) => {
+		if (executionMode === "auto") return undefined;
+		const toolName = String(event?.toolName ?? "tool");
+		if (READ_ONLY_TOOLS.has(toolName)) return undefined;
+
+		if (executionMode === "plan") {
+			return {
+				block: true,
+				reason:
+					"Plan mode is active (read-only). Do not edit files or run shell commands; describe your proposed plan instead.",
+			};
+		}
+
+		// Ask approval mode: confirm mutating tools via pi-gpui's inline dialog.
+		const summary = summarizeToolCall(toolName, event?.input);
+		if (!ctx?.hasUI || typeof ctx?.ui?.confirm !== "function") {
+			return { block: true, reason: "Approval required in Ask mode, but UI is unavailable." };
+		}
+		const approved = await ctx.ui.confirm(`Allow ${toolName}?`, summary);
+		if (!approved) {
+			return { block: true, reason: `User denied ${toolName} in Ask mode.` };
+		}
+		return undefined;
+	});
 
 	pi.registerCommand("pi-gpui-navigate", {
 		description: "Internal: used by Pi GPUI to move within the session tree",
@@ -120,4 +162,21 @@ function parsePlanLimits(raw: Record<string, string>): PlanLimit[] {
 		limits.push({ windowMinutes, usedPercent: utilization * 100, resetsAt: reset ? reset * 1000 : undefined });
 	}
 	return limits;
+}
+
+function summarizeToolCall(toolName: string, input: any): string {
+	if (!input || typeof input !== "object") return toolName;
+	if (typeof input.command === "string" && input.command.trim()) {
+		const cmd = input.command.trim();
+		return cmd.length > 240 ? `${cmd.slice(0, 240)}…` : cmd;
+	}
+	if (typeof input.path === "string" && input.path.trim()) {
+		return input.path.trim();
+	}
+	try {
+		const json = JSON.stringify(input);
+		return json.length > 240 ? `${json.slice(0, 240)}…` : json;
+	} catch {
+		return toolName;
+	}
 }

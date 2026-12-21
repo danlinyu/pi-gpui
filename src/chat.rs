@@ -268,6 +268,14 @@ struct QueuedPrompt {
     text: String,
 }
 
+struct PendingRestore {
+    row: usize,
+    checkpoint: crate::checkpoints::Checkpoint,
+    /// `None` while the diff summary is being computed off-thread.
+    diff: Option<Result<crate::checkpoints::CheckpointDiff, String>>,
+    restoring: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ShellCommand<'a> {
     command: &'a str,
@@ -297,6 +305,56 @@ fn parse_shell_command(message: &str, shell_mode: bool) -> Option<ShellCommand<'
         });
     }
     None
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ExecutionMode {
+    #[default]
+    Auto,
+    Ask,
+    Plan,
+}
+
+impl ExecutionMode {
+    fn next(self) -> Self {
+        match self {
+            ExecutionMode::Auto => ExecutionMode::Ask,
+            ExecutionMode::Ask => ExecutionMode::Plan,
+            ExecutionMode::Plan => ExecutionMode::Auto,
+        }
+    }
+
+    fn as_arg(self) -> &'static str {
+        match self {
+            ExecutionMode::Auto => "auto",
+            ExecutionMode::Ask => "ask",
+            ExecutionMode::Plan => "plan",
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            ExecutionMode::Auto => t!("chat-mode-auto"),
+            ExecutionMode::Ask => t!("chat-mode-ask"),
+            ExecutionMode::Plan => t!("chat-mode-plan"),
+        }
+    }
+
+    fn tooltip(self) -> String {
+        match self {
+            ExecutionMode::Auto => t!("chat-mode-auto-tooltip"),
+            ExecutionMode::Ask => t!("chat-mode-ask-tooltip"),
+            ExecutionMode::Plan => t!("chat-mode-plan-tooltip"),
+        }
+    }
+
+    fn color(self) -> Color {
+        match self {
+            ExecutionMode::Auto => Color::Muted,
+            ExecutionMode::Ask => Color::Warning,
+            ExecutionMode::Plan => Color::Accent,
+        }
+    }
 }
 
 enum Connection {
@@ -608,16 +666,26 @@ pub struct ChatView {
     _usage_tick: Task<()>,
     picker_closed_at: Option<Instant>,
     running: bool,
+    /// When the current agent run started (shown as elapsed time in Mission Control).
+    run_started_at: Option<Instant>,
     /// Follow-up prompts queued while pi is busy, dispatched automatically when
     /// the current run settles (unless stopped with Esc).
     queued_prompts: Vec<QueuedPrompt>,
     next_queue_id: u64,
     /// Composer sends plain text directly to `pi`'s `bash` RPC command.
     shell_mode: bool,
+    /// Guardrail mode enforced by `extensions/pi-gpui-bridge.ts` (`Auto`, `Ask`, `Plan`).
+    execution_mode: ExecutionMode,
+    /// True when the mode changed mid-run and should sync as soon as pi settles.
+    pending_mode_sync: bool,
     /// Active manual `!command` request id and its `Row::Tool` index.
     running_bash: Option<(String, usize)>,
     /// Set when a manual `!command` completes so the hub refreshes diff/files.
     bash_settled: bool,
+    /// Anonymous git checkpoints captured right before user turns (row index -> snapshot).
+    checkpoints: HashMap<usize, crate::checkpoints::Checkpoint>,
+    /// Inline confirmation banner shown before restoring files to a checkpoint.
+    pending_restore: Option<PendingRestore>,
     rows: Vec<Row>,
     list_state: ListState,
     active_assistant: Option<usize>,
@@ -825,11 +893,16 @@ impl ChatView {
             switching_model: false,
             picker_closed_at: None,
             running: false,
+            run_started_at: None,
             queued_prompts: Vec::new(),
             next_queue_id: 0,
             shell_mode: false,
+            execution_mode: ExecutionMode::Auto,
+            pending_mode_sync: false,
             running_bash: None,
             bash_settled: false,
+            checkpoints: HashMap::new(),
+            pending_restore: None,
             rows: Vec::new(),
             list_state: ListState::new(0, ListAlignment::Bottom, px(LIST_OVERDRAW)),
             active_assistant: None,
@@ -1126,6 +1199,26 @@ impl ChatView {
         self.running || self.pending_prompt || self.running_bash.is_some()
     }
 
+    pub fn is_waiting_for_input(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    pub fn queued_count(&self) -> usize {
+        self.queued_prompts.len()
+    }
+
+    pub fn run_elapsed(&self) -> Option<Duration> {
+        self.run_started_at.map(|started| started.elapsed())
+    }
+
+    pub fn current_activity(&self) -> Option<String> {
+        self.activity()
+    }
+
+    pub fn stop_now(&mut self, cx: &mut Context<Self>) {
+        self.request_abort(cx);
+    }
+
     pub fn title(&self) -> String {
         if let Some(name) = &self.session_name {
             return name.clone();
@@ -1156,6 +1249,7 @@ impl ChatView {
         self.queued_dialog_answer = None;
         self.focused_view = None;
         self.running = false;
+        self.run_started_at = None;
         self.pending_prompt = false;
         self.running_bash = None;
         self.bash_settled = false;
@@ -1173,6 +1267,8 @@ impl ChatView {
         self.history_index = None;
         self.history_recalled = None;
         self.rows.clear();
+        self.checkpoints.clear();
+        self.pending_restore = None;
         self.tool_rows.clear();
         self.active_assistant = None;
         self.markdown_cache.clear();
@@ -1214,6 +1310,13 @@ impl ChatView {
                 if self.rows.is_empty() && self.session_file.is_some() {
                     self.loading_history = true;
                     commands.push(json!({ "type": "get_messages" }));
+                }
+                if self.execution_mode != ExecutionMode::Auto && pi::bridge_extension().is_some() {
+                    commands.push(json!({
+                        "type": "prompt",
+                        "message": format!("/{} {}", pi::MODE_COMMAND, self.execution_mode.as_arg()),
+                    }));
+                    self.pending_mode_sync = false;
                 }
                 for command in commands {
                     if let Err(error) = self.send(command) {
@@ -1331,6 +1434,7 @@ impl ChatView {
         let previous_len = self.rows.len();
         match self.send(command) {
             Ok(_) => {
+                let user_row_index = self.rows.len();
                 self.rows.push(Row::User {
                     at: Some(now_ms()),
                     text: SharedString::from(kept),
@@ -1340,6 +1444,7 @@ impl ChatView {
                         .map(Picture::File)
                         .collect(),
                 });
+                self.capture_checkpoint(user_row_index, cx);
                 self.pending_prompt = true;
                 self.history_index = None;
                 self.history_recalled = None;
@@ -1407,6 +1512,27 @@ impl ChatView {
             .update(cx, |composer, cx| composer.set_placeholder(placeholder, cx));
         window.focus(&self.composer_focus_handle(cx));
         cx.notify();
+    }
+
+    fn cycle_execution_mode(&mut self, cx: &mut Context<Self>) {
+        self.execution_mode = self.execution_mode.next();
+        self.sync_execution_mode();
+        cx.notify();
+    }
+
+    fn sync_execution_mode(&mut self) {
+        if pi::bridge_extension().is_none() || !matches!(self.connection, Connection::Ready(_)) {
+            return;
+        }
+        if self.running || self.pending_prompt {
+            self.pending_mode_sync = true;
+            return;
+        }
+        self.pending_mode_sync = false;
+        let _ = self.send(json!({
+            "type": "prompt",
+            "message": format!("/{} {}", pi::MODE_COMMAND, self.execution_mode.as_arg()),
+        }));
     }
 
     fn run_shell_command(
@@ -1577,15 +1703,20 @@ impl ChatView {
             "response" => self.apply_response(record, changed, cx),
             "agent_start" => {
                 self.running = true;
+                self.run_started_at = Some(Instant::now());
                 self.pending_prompt = false;
             }
             "agent_settled" => {
                 self.running = false;
+                self.run_started_at = None;
                 self.pending_prompt = false;
                 self.close_dialog(dialog::DialogState::Closed, changed, cx);
                 self.queued_dialog_answer = None;
                 self.finish_streaming(changed);
                 self.request_stats();
+                if self.pending_mode_sync {
+                    self.sync_execution_mode();
+                }
                 let aborted = record["aborted"].as_bool() == Some(true);
                 if aborted {
                     self.push_notice(Tone::Warning, t!("chat-run-stopped"));
@@ -2679,6 +2810,8 @@ impl ChatView {
     fn reload_transcript(&mut self, cx: &mut Context<Self>) {
         self.log_viewer = None;
         self.rows.clear();
+        self.checkpoints.clear();
+        self.pending_restore = None;
         self.tool_rows.clear();
         self.active_assistant = None;
         self.markdown_cache.clear();
@@ -3367,6 +3500,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.running = false;
+        self.run_started_at = None;
         self.pending_prompt = false;
         if let Some((_, index)) = self.running_bash.take()
             && let Some(Row::Tool { status, .. }) = self.rows.get_mut(index)
@@ -4052,6 +4186,35 @@ impl ChatView {
                         .color(Color::Muted),
                 )
         });
+        let restore_checkpoint = (matches!(row, Row::User { .. })
+            && self.checkpoints.contains_key(&index)
+            && !self.is_running())
+        .then(|| {
+            div()
+                .id(("restore-checkpoint", index))
+                .flex()
+                .items_center()
+                .justify_center()
+                .h_full()
+                .w(px(20.))
+                .border_l_1()
+                .border_color(colors.border_variant)
+                .rounded_r(px(4.))
+                .cursor_pointer()
+                .hover(|style| style.bg(colors.ghost_element_hover))
+                .active(|style| style.bg(colors.ghost_element_active))
+                .tooltip(Tooltip::text(t!("checkpoint-restore-tooltip")))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.request_restore_checkpoint(index, cx);
+                }))
+                .child(
+                    Icon::new(IconName::Rewind)
+                        .size(IconSize::XSmall)
+                        .color(Color::Warning),
+                )
+        });
         div()
             .id(("row", index))
             .group(ROW_GROUP)
@@ -4115,7 +4278,8 @@ impl ChatView {
                                             ),
                                     )
                                 })
-                                .children(copy_message),
+                                .children(copy_message)
+                                .children(restore_checkpoint),
                         )
                     })
                     .when(forkable, |this| {
@@ -4461,6 +4625,241 @@ impl ChatView {
             .into_any_element()
     }
 
+    fn capture_checkpoint(&self, row: usize, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        let capture = cx.background_spawn(async move { crate::checkpoints::capture(&workspace) });
+        cx.spawn(async move |this, cx| {
+            let Some(checkpoint) = capture.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if matches!(this.rows.get(row), Some(Row::User { .. })) {
+                    this.checkpoints.insert(row, checkpoint);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn request_restore_checkpoint(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(checkpoint) = self.checkpoints.get(&row).cloned() else {
+            return;
+        };
+        self.pending_restore = Some(PendingRestore {
+            row,
+            checkpoint: checkpoint.clone(),
+            diff: None,
+            restoring: false,
+        });
+        let probe =
+            cx.background_spawn(async move { crate::checkpoints::diff_summary(&checkpoint) });
+        cx.spawn(async move |this, cx| {
+            let result = probe.await;
+            this.update(cx, |this, cx| {
+                if let Some(pending) = &mut this.pending_restore
+                    && pending.row == row
+                {
+                    pending.diff = Some(result);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn execute_restore_checkpoint(&mut self, also_rewind_chat: bool, cx: &mut Context<Self>) {
+        let Some(pending) = &mut self.pending_restore else {
+            return;
+        };
+        if pending.restoring {
+            return;
+        }
+        pending.restoring = true;
+        let row = pending.row;
+        let checkpoint = pending.checkpoint.clone();
+        let work = cx.background_spawn(async move { crate::checkpoints::restore(&checkpoint) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            this.update(cx, |this, cx| {
+                this.pending_restore = None;
+                let previous_len = this.rows.len();
+                match result {
+                    Ok(count) => {
+                        this.push_notice(
+                            Tone::Info,
+                            if count == 0 {
+                                t!("checkpoint-already-matches")
+                            } else {
+                                t!("checkpoint-restored", count = count)
+                            },
+                        );
+                        cx.emit(ChatEvent::Settled);
+                        if also_rewind_chat && this.can_fork() {
+                            this.jump_to_row(row, cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.push_notice(
+                            Tone::Error,
+                            t!("checkpoint-restore-failed", error = error),
+                        );
+                    }
+                }
+                this.sync_list(previous_len, Vec::new());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_restore_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pending = self.pending_restore.as_ref()?;
+        let colors = cx.theme().colors.clone();
+        let detail: AnyElement = match &pending.diff {
+            None => h_flex()
+                .gap(px(6.))
+                .child(Spinner::new().size(IconSize::XSmall).color(Color::Muted))
+                .child(
+                    Label::new(t!("checkpoint-checking-diff"))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                )
+                .into_any_element(),
+            Some(Err(error)) => Label::new(error.clone())
+                .size(LabelSize::XSmall)
+                .color(Color::Error)
+                .into_any_element(),
+            Some(Ok(diff)) if diff.files.is_empty() => Label::new(t!("checkpoint-already-matches"))
+                .size(LabelSize::XSmall)
+                .color(Color::Muted)
+                .into_any_element(),
+            Some(Ok(diff)) => {
+                let preview: Vec<String> = diff
+                    .files
+                    .iter()
+                    .take(5)
+                    .map(|(code, path)| format!("{code} {path}"))
+                    .collect();
+                let mut text = preview.join(", ");
+                if diff.files.len() > 5 {
+                    text.push_str(&format!(" (+{})", diff.files.len() - 5));
+                }
+                Label::new(t!(
+                    "checkpoint-files-will-change",
+                    count = diff.files.len(),
+                    files = text
+                ))
+                .size(LabelSize::XSmall)
+                .color(Color::Muted)
+                .into_any_element()
+            }
+        };
+        let can_restore =
+            matches!(&pending.diff, Some(Ok(diff)) if !diff.files.is_empty()) && !pending.restoring;
+        let can_rewind = self.can_fork() && !pending.restoring;
+
+        Some(
+            v_flex()
+                .w_full()
+                .gap(px(6.))
+                .p(px(10.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(colors.warning.opacity(0.45))
+                .bg(colors.warning_background)
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            Icon::new(IconName::Rewind)
+                                .size(IconSize::XSmall)
+                                .color(Color::Warning),
+                        )
+                        .child(
+                            Label::new(t!("checkpoint-confirm-title"))
+                                .size(LabelSize::Small)
+                                .weight(FontWeight::MEDIUM),
+                        ),
+                )
+                .child(detail)
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            Button::new("checkpoint-restore-files", t!("checkpoint-restore-only"))
+                                .size(ButtonSize::Compact)
+                                .style(ButtonStyle::Tinted(TintColor::Accent))
+                                .disabled(!can_restore)
+                                .loading(pending.restoring)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.execute_restore_checkpoint(false, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(
+                                "checkpoint-restore-both",
+                                t!("checkpoint-restore-and-rewind"),
+                            )
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Outlined)
+                            .disabled(!can_restore || !can_rewind)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.execute_restore_checkpoint(true, cx)
+                            })),
+                        )
+                        .child(
+                            Button::new("checkpoint-cancel", t!("hub-cancel"))
+                                .size(ButtonSize::Compact)
+                                .style(ButtonStyle::Subtle)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pending_restore = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_mode_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mode = self.execution_mode;
+        let colors = cx.theme().colors.clone();
+        let color = mode.color();
+        let ready = matches!(self.connection, Connection::Ready(_));
+        h_flex()
+            .id("execution-mode-chip")
+            .flex_none()
+            .h(px(22.))
+            .px(px(6.))
+            .gap(px(4.))
+            .rounded(px(5.))
+            .when(mode != ExecutionMode::Auto, |this| {
+                this.border_1().border_color(match mode {
+                    ExecutionMode::Ask => colors.warning.opacity(0.4),
+                    ExecutionMode::Plan => colors.info.opacity(0.4),
+                    ExecutionMode::Auto => colors.border_variant,
+                })
+            })
+            .when(ready, |this| {
+                this.cursor_pointer()
+                    .hover(|style| style.bg(colors.ghost_element_hover))
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_execution_mode(cx)))
+            })
+            .tooltip(Tooltip::text(mode.tooltip()))
+            .child(Indicator::dot(color))
+            .child(
+                Label::new(mode.label())
+                    .size(LabelSize::XSmall)
+                    .color(color),
+            )
+    }
+
     fn render_queued_prompts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.queued_prompts.is_empty() {
             return None;
@@ -4574,6 +4973,7 @@ impl ChatView {
         let is_shell_input = parse_shell_command(&text_now, self.shell_mode).is_some();
         let stoppable = self.running || self.running_bash.is_some();
         let queued_strip = self.render_queued_prompts(cx);
+        let restore_banner = self.render_restore_banner(cx);
 
         // Fixed height, so the list does not jump when activity appears.
         let activity_line = h_flex()
@@ -4700,6 +5100,7 @@ impl ChatView {
                         |this, width| this.max_w(px(width)),
                     )
                     .gap(px(6.))
+                    .children(restore_banner)
                     .children(queued_strip)
                     .child(activity_line)
                     .child(
@@ -4751,6 +5152,7 @@ impl ChatView {
                                             .min_w(px(0.))
                                             .gap(px(2.))
                                             .child(self.render_model_chip(cx))
+                                            .child(self.render_mode_chip(cx))
                                             .children(self.render_usage_ring(cx))
                                             .child(
                                                 IconButton::new("attach-files", IconName::Plus)

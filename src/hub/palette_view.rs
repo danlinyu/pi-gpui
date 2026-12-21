@@ -264,6 +264,14 @@ impl HubView {
                 category_rank: 0,
             },
             PaletteEntry {
+                title: t!("mission-title"),
+                subtitle: Some(t!("palette-group-view")),
+                icon: IconName::Sparkle,
+                shortcut: Some("⌘⇧O"),
+                action: PaletteAction::ToggleMissionControl,
+                category_rank: 0,
+            },
+            PaletteEntry {
                 title: t!("hub-search-sessions"),
                 subtitle: Some(t!("palette-group-session")),
                 icon: IconName::Search,
@@ -312,6 +320,14 @@ impl HubView {
                 category_rank: 0,
             },
             PaletteEntry {
+                title: t!("panel-terminal"),
+                subtitle: Some(t!("palette-group-view")),
+                icon: IconName::Terminal,
+                shortcut: Some("⌃`"),
+                action: PaletteAction::ShowPanel(PanelKind::Terminal),
+                category_rank: 0,
+            },
+            PaletteEntry {
                 title: t!("titlebar-expand-step-details"),
                 subtitle: Some(t!("palette-group-view")),
                 icon: IconName::Eye,
@@ -325,6 +341,14 @@ impl HubView {
                 icon: IconName::FolderOpen,
                 shortcut: Some("⌘O"),
                 action: PaletteAction::AddWorkspace,
+                category_rank: 0,
+            },
+            PaletteEntry {
+                title: t!("worktree-new-session"),
+                subtitle: Some(t!("palette-group-session")),
+                icon: IconName::Fork,
+                shortcut: None,
+                action: PaletteAction::NewWorktreeSession,
                 category_rank: 0,
             },
             PaletteEntry {
@@ -451,6 +475,9 @@ impl HubView {
             }
             PaletteAction::NewSession => self.new_chat(&NewChat, window, cx),
             PaletteAction::OpenSettings => self.open_settings(&OpenSettings, window, cx),
+            PaletteAction::ToggleMissionControl => {
+                self.toggle_mission_control(&ToggleMissionControl, window, cx)
+            }
             PaletteAction::SearchSessions => self.open_session_search(&SearchSessions, window, cx),
             PaletteAction::ToggleLeftDock => self.toggle_left_dock(&ToggleLeftDock, window, cx),
             PaletteAction::ToggleRightDock => self.toggle_right_dock(&ToggleRightDock, window, cx),
@@ -487,6 +514,17 @@ impl HubView {
                 }
             }
             PaletteAction::AddWorkspace => self.prompt_add_workspace(&AddWorkspace, window, cx),
+            PaletteAction::NewWorktreeSession => {
+                let target = self
+                    .active_chat
+                    .as_ref()
+                    .map(|chat| chat.read(cx).workspace().to_path_buf())
+                    .or_else(|| self.last_project.clone())
+                    .or_else(|| self.workspaces.first().map(|entry| entry.path.clone()));
+                if let Some(workspace) = target {
+                    self.create_worktree_session(workspace, cx);
+                }
+            }
             PaletteAction::ReloadSessions => self.reload_sessions(&ReloadSessions, window, cx),
             PaletteAction::CheckUpdates => {
                 AutoUpdater::global(cx).update(cx, |updater, cx| updater.check(true, cx));

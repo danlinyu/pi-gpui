@@ -13,6 +13,7 @@ mod attachments;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod automation;
 mod chat;
+mod checkpoints;
 mod diff;
 mod dock;
 mod drafts;
@@ -40,10 +41,12 @@ mod settings;
 mod setups;
 #[cfg(not(target_os = "macos"))]
 mod single_instance;
+mod terminal;
 mod text_input;
 mod ui;
 mod updater;
 mod window_frame;
+mod worktree;
 
 use std::path::PathBuf;
 

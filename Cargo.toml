@@ -1,7 +1,7 @@
 [package]
 name = "pi-gpui"
 # The app's own version; supported pi versions are in src/pi.rs (MIN_PI, TESTED_PI).
-version = "0.2.37-workbench.2"
+version = "0.2.37-workbench.4"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -28,6 +28,8 @@ unic-langid = "0.9"
 sys-locale = "0.3"
 # Already comes with gpui; session search (⌘⇧F).
 regex = "1"
+# VT100/ANSI screen state for the integrated terminal dock panel.
+vt100 = "0.18.1"
 # Already comes with gpui; local time for message timestamps.
 libc = "0.2"
 # Already comes with gpui; decodes plugin view frames without the async asset cache.

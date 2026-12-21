@@ -163,6 +163,30 @@ impl HubView {
                         cx.notify();
                     }))
                     .child(
+                        h_flex()
+                            .id("project-new-worktree")
+                            .h(px(28.))
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(colors.element_hover))
+                            .child(
+                                Icon::new(IconName::Fork)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Accent),
+                            )
+                            .child(Label::new(t!("worktree-new-session")).size(LabelSize::Small))
+                            .on_click(cx.listener({
+                                let project = menu.project.clone();
+                                move |this, _, _, cx| {
+                                    this.project_menu = None;
+                                    this.create_worktree_session(project.clone(), cx);
+                                }
+                            })),
+                    )
+                    .child(div().my(px(4.)).h(px(1.)).bg(colors.border_variant))
+                    .child(
                         div().px(px(8.)).py(px(4.)).child(
                             Label::new(t!("setups-menu-title"))
                                 .size(LabelSize::XSmall)

@@ -24,6 +24,7 @@ pub enum PaletteMode {
 pub enum PaletteAction {
     NewSession,
     OpenSettings,
+    ToggleMissionControl,
     SearchSessions,
     QuickOpenFiles,
     ToggleLeftDock,
@@ -37,6 +38,7 @@ pub enum PaletteAction {
     CopyLastAnswer,
     ToggleShellMode,
     AddWorkspace,
+    NewWorktreeSession,
     ReloadSessions,
     CheckUpdates,
     OpenFile(PathBuf),

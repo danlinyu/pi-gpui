@@ -121,7 +121,7 @@ pub(super) fn from_pi(data: &Value) -> Vec<SlashCommand> {
         .flatten()
         .filter_map(|command| {
             let name = command["name"].as_str()?;
-            if name == crate::pi::NAVIGATE_COMMAND {
+            if name == crate::pi::NAVIGATE_COMMAND || name == crate::pi::MODE_COMMAND {
                 return None;
             }
             let source = match command["source"].as_str() {

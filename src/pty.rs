@@ -34,13 +34,37 @@ pub type KeepAlive = ();
 pub type KeepAlive = windows_impl::Console;
 
 pub fn spawn(program: &Path, args: &[OsString], env: &[(&str, OsString)]) -> std::io::Result<Pty> {
+    spawn_sized(program, args, env, None, ROWS, COLUMNS)
+}
+
+pub fn spawn_sized(
+    program: &Path,
+    args: &[OsString],
+    env: &[(&str, OsString)],
+    cwd: Option<&Path>,
+    rows: u16,
+    cols: u16,
+) -> std::io::Result<Pty> {
     #[cfg(unix)]
     {
-        unix::spawn(program, args, env)
+        unix::spawn(program, args, env, cwd, rows, cols)
     }
     #[cfg(target_os = "windows")]
     {
-        windows_impl::spawn(program, args, env)
+        windows_impl::spawn(program, args, env, cwd, rows, cols)
+    }
+}
+
+impl Pty {
+    pub fn resize(&self, rows: u16, cols: u16) {
+        #[cfg(unix)]
+        {
+            unix::resize(&self.input, rows, cols);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            windows_impl::resize(&self.keep_alive, rows, cols);
+        }
     }
 }
 
@@ -87,16 +111,22 @@ mod unix {
     use std::path::Path;
     use std::process::{Command, Stdio};
 
-    use super::{COLUMNS, Child, Pty, ROWS};
+    use super::{Child, Pty};
 
     pub fn spawn(
         program: &Path,
         args: &[OsString],
         env: &[(&str, OsString)],
+        cwd: Option<&Path>,
+        rows: u16,
+        cols: u16,
     ) -> std::io::Result<Pty> {
-        let (master, slave) = open_pty()?;
+        let (master, slave) = open_pty(rows, cols)?;
         let mut command = Command::new(program);
         command.args(args);
+        if let Some(dir) = cwd {
+            command.current_dir(dir);
+        }
         for (key, value) in env {
             command.env(*key, value);
         }
@@ -130,13 +160,26 @@ mod unix {
         })
     }
 
-    /// A pseudo-terminal of `COLUMNS` by `ROWS`.
-    fn open_pty() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    pub fn resize(master: &File, rows: u16, cols: u16) {
+        let size = libc::winsize {
+            ws_row: rows.max(1),
+            ws_col: cols.max(1),
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: `master` is a live pty master descriptor.
+        unsafe {
+            let _ = libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ as _, &size);
+        }
+    }
+
+    /// A pseudo-terminal of `cols` by `rows`.
+    fn open_pty(rows: u16, cols: u16) -> std::io::Result<(OwnedFd, OwnedFd)> {
         let mut master = -1;
         let mut slave = -1;
         let size = libc::winsize {
-            ws_row: ROWS,
-            ws_col: COLUMNS,
+            ws_row: rows.max(1),
+            ws_col: cols.max(1),
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
@@ -173,7 +216,9 @@ mod windows_impl {
     use std::path::Path;
 
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON};
+    use windows::Win32::System::Console::{
+        COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
+    };
     use windows::Win32::System::Pipes::CreatePipe;
     use windows::Win32::System::Threading::{
         CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -183,7 +228,7 @@ mod windows_impl {
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    use super::{COLUMNS, Pty, ROWS, Status};
+    use super::{Pty, Status};
 
     /// The ConPTY side of the terminal. It must stay open while the child runs.
     pub struct Console(HPCON);
@@ -252,6 +297,9 @@ mod windows_impl {
         program: &Path,
         args: &[OsString],
         env: &[(&str, OsString)],
+        cwd: Option<&Path>,
+        rows: u16,
+        cols: u16,
     ) -> std::io::Result<Pty> {
         let (input_read, input_write) = pipe()?;
         let (output_read, output_write) = pipe()?;
@@ -261,8 +309,8 @@ mod windows_impl {
         let console = unsafe {
             CreatePseudoConsole(
                 COORD {
-                    X: COLUMNS as i16,
-                    Y: ROWS as i16,
+                    X: cols.max(1) as i16,
+                    Y: rows.max(1) as i16,
                 },
                 input_read,
                 output_write,
@@ -279,6 +327,15 @@ mod windows_impl {
 
         let mut command_line = command_line(program, args)?;
         let environment = environment_block(env);
+        let cwd_wide: Option<Vec<u16>> = cwd.map(|dir| {
+            dir.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        });
+        let cwd_ptr = cwd_wide
+            .as_ref()
+            .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr()));
         let attributes = AttributeList::new(console.0)?;
         let mut process = PROCESS_INFORMATION::default();
         let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -297,7 +354,7 @@ mod windows_impl {
                 false,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                 Some(environment.as_ptr() as *const std::ffi::c_void),
-                PCWSTR::null(),
+                cwd_ptr,
                 &startup.StartupInfo,
                 &mut process,
             )
@@ -323,6 +380,19 @@ mod windows_impl {
             }),
             keep_alive: console,
         })
+    }
+
+    pub fn resize(console: &Console, rows: u16, cols: u16) {
+        // SAFETY: `console.0` is a live HPCON.
+        unsafe {
+            let _ = ResizePseudoConsole(
+                console.0,
+                COORD {
+                    X: cols.max(1) as i16,
+                    Y: rows.max(1) as i16,
+                },
+            );
+        }
     }
 
     fn pipe() -> std::io::Result<(HANDLE, HANDLE)> {

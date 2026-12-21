@@ -53,6 +53,7 @@ actions!(
         ToggleRightDock,
         ToggleFiles,
         ToggleChanges,
+        ToggleTerminal,
         ReloadSessions,
         ReloadAllSessions,
         SearchSessions,
@@ -65,6 +66,7 @@ actions!(
         ResetTextSize,
         OpenCommandPalette,
         OpenQuickFile,
+        ToggleMissionControl,
         PaletteUp,
         PaletteDown,
         PaletteConfirm,
@@ -73,10 +75,12 @@ actions!(
 );
 
 mod login;
+mod mission_control;
 mod palette_view;
 mod resources_page;
 mod search;
 mod setups_page;
+mod worktree_ui;
 
 /// ⌘1…⌘9: the n-th open session tab (1-based).
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
@@ -172,6 +176,12 @@ pub fn bind_keys(cx: &mut App) {
             OpenQuickFile,
             Some(KEY_CONTEXT),
         ),
+        KeyBinding::new(
+            &crate::keys::binding("cmd-shift-o"),
+            ToggleMissionControl,
+            Some(KEY_CONTEXT),
+        ),
+        KeyBinding::new("ctrl-`", ToggleTerminal, Some(KEY_CONTEXT)),
         KeyBinding::new("up", PaletteUp, Some(crate::palette::PALETTE_CONTEXT)),
         KeyBinding::new("down", PaletteDown, Some(crate::palette::PALETTE_CONTEXT)),
         KeyBinding::new(
@@ -257,6 +267,7 @@ enum SessionsState {
 enum ShownTab {
     Settings,
     Search,
+    MissionControl,
     File(PathBuf),
     Chat(Entity<ChatView>),
     None,
@@ -469,10 +480,17 @@ pub struct HubView {
     search: Option<search::SearchPage>,
     /// The search page replaces the main area.
     search_open: bool,
+    /// Mission Control overview (⌘⇧O) showing all running/waiting agents.
+    mission_control: mission_control::MissionControlPage,
+    mission_control_open: bool,
     /// Command Palette (⌘K) and Quick File Open (⌘P) floating overlay.
     palette: Option<crate::palette::CommandPalette>,
     /// Extensions, skills, MCP servers, and local model status shown in Settings.
     resources: resources_page::ResourcesState,
+    /// Cached linked git worktree metadata per workspace path (loaded off-thread).
+    worktree_cache: HashMap<PathBuf, Option<crate::worktree::WorktreeInfo>>,
+    /// Worktree actions popover opened from the title-bar worktree badge.
+    worktree_menu: Option<worktree_ui::WorktreeMenu>,
     /// Files opened from the Files panel; each keeps its tab until closed.
     file_tabs: Vec<OpenFile>,
     /// The file tab on screen, if any.
@@ -483,6 +501,7 @@ pub struct HubView {
     docks: Docks,
     diff_panel: Entity<DiffPanel>,
     files_panel: Entity<FilesPanel>,
+    terminal_panel: Entity<crate::terminal::TerminalPanel>,
     /// Right-click menu of a side panel.
     panel_menu: Option<PanelMenu>,
     /// Right-click on a project: which setup it runs on.
@@ -648,6 +667,7 @@ impl HubView {
         )
         .detach();
         let files_panel = cx.new(FilesPanel::new);
+        let terminal_panel = cx.new(crate::terminal::TerminalPanel::new);
         cx.subscribe(
             &files_panel,
             |this: &mut Self, _, event: &FilesEvent, cx| match event {
@@ -703,8 +723,12 @@ impl HubView {
             pending_login: None,
             search: None,
             search_open: false,
+            mission_control: mission_control::MissionControlPage::default(),
+            mission_control_open: false,
             palette: None,
             resources: resources_page::ResourcesState::default(),
+            worktree_cache: HashMap::new(),
+            worktree_menu: None,
             file_tabs: Vec::new(),
             active_file: None,
             focus_active_file: false,
@@ -712,6 +736,7 @@ impl HubView {
             docks,
             diff_panel,
             files_panel,
+            terminal_panel,
             panel_menu: None,
             project_menu: None,
             resizing_dock: None,
@@ -1328,6 +1353,7 @@ impl HubView {
                 .push(WorkspaceEntry::new(path.clone(), true));
         }
         self.load_sessions(&path, cx);
+        self.inspect_worktree_async(path, cx);
     }
 
     fn prompt_add_workspace(&mut self, _: &AddWorkspace, _: &mut Window, cx: &mut Context<Self>) {
@@ -2070,6 +2096,8 @@ impl HubView {
     fn shown_tab(&self) -> ShownTab {
         if self.showing_settings() {
             ShownTab::Settings
+        } else if self.mission_control_open {
+            ShownTab::MissionControl
         } else if self.search_open {
             ShownTab::Search
         } else if let Some(path) = &self.active_file {
@@ -2084,8 +2112,11 @@ impl HubView {
     fn activate(&mut self, view: Entity<ChatView>, cx: &mut Context<Self>) {
         self.settings_active = false;
         self.search_open = false;
+        self.mission_control_open = false;
         self.active_file = None;
-        self.active_chat = Some(view);
+        self.active_chat = Some(view.clone());
+        let workspace = view.read(cx).workspace().to_path_buf();
+        self.inspect_worktree_async(workspace, cx);
         self.focus_active_chat = true;
         self.focus_active_file = false;
         self.notice = None;
@@ -2106,6 +2137,7 @@ impl HubView {
     fn activate_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.settings_active = false;
         self.search_open = false;
+        self.mission_control_open = false;
         self.active_file = Some(path);
         self.focus_active_file = true;
         self.focus_active_chat = false;
@@ -2322,6 +2354,9 @@ impl HubView {
                 .cached(StyleRefinement::default().size_full())
                 .into_any_element(),
             PanelKind::Diff => AnyView::from(self.diff_panel.clone())
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element(),
+            PanelKind::Terminal => AnyView::from(self.terminal_panel.clone())
                 .cached(StyleRefinement::default().size_full())
                 .into_any_element(),
         };
@@ -3255,12 +3290,20 @@ impl HubView {
         self.toggle_panel(PanelKind::Diff, cx);
     }
 
+    fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_panel(PanelKind::Terminal, cx);
+        if self.docks.is_visible(PanelKind::Terminal) {
+            window.focus(&self.terminal_panel.read(cx).focus_handle(cx));
+        }
+    }
+
     fn show_panel(&mut self, kind: PanelKind, cx: &mut Context<Self>) {
         self.docks.show(kind);
         self.save(cx);
         match kind {
             PanelKind::Files => self.refresh_files(cx),
             PanelKind::Diff => self.refresh_diff(cx),
+            PanelKind::Terminal => self.refresh_terminal(cx),
             PanelKind::Sessions => {}
         }
         cx.notify();
@@ -3296,9 +3339,24 @@ impl HubView {
         });
     }
 
+    fn refresh_terminal(&mut self, cx: &mut Context<Self>) {
+        let workspace = self
+            .active_chat
+            .as_ref()
+            .map(|chat| chat.read(cx).workspace().to_path_buf());
+        let visible = self.docks.is_visible(PanelKind::Terminal);
+        self.terminal_panel.update(cx, |panel, cx| {
+            panel.set_workspace(workspace, cx);
+            if visible {
+                panel.ensure_started(cx);
+            }
+        });
+    }
+
     fn refresh_visible_panels(&mut self, cx: &mut Context<Self>) {
         self.refresh_files(cx);
         self.refresh_diff(cx);
+        self.refresh_terminal(cx);
     }
 
     fn render_workspace(
@@ -3962,6 +4020,10 @@ impl HubView {
     fn close_active_chat(&mut self, _: &CloseChat, window: &mut Window, cx: &mut Context<Self>) {
         match self.shown_tab() {
             ShownTab::Settings => self.close_settings(cx),
+            ShownTab::MissionControl => {
+                self.mission_control_open = false;
+                cx.notify();
+            }
             ShownTab::File(path) => self.close_file_tab(&path, cx),
             _ => {
                 if let Some(view) = self.active_chat.clone() {
@@ -4451,6 +4513,7 @@ impl HubView {
                 })
             };
         self.search_open = false;
+        self.mission_control_open = false;
         self.settings_active = true;
         self.refresh_pi_resources(cx);
         if self.settings_page.is_none() {
@@ -5906,6 +5969,7 @@ impl HubView {
         let page_title = match self.shown_tab() {
             ShownTab::Settings => Some(t!("titlebar-settings")),
             ShownTab::Search => Some(t!("titlebar-search")),
+            ShownTab::MissionControl => Some(t!("mission-title")),
             ShownTab::File(path) => Some(sessions::display_path(&path)),
             _ => None,
         };
@@ -6036,9 +6100,61 @@ impl HubView {
                     .gap(px(12.))
                     .children(self.render_dock_toggle(DockSide::Left, cx))
                     .child(div().flex_1().min_w(px(0.)).flex().child(breadcrumb))
+                    .when_some(
+                        (!file_shown)
+                            .then_some(self.active_chat.as_ref())
+                            .flatten()
+                            .map(|chat| chat.read(cx).workspace().to_path_buf())
+                            .and_then(|workspace| self.render_worktree_badge(&workspace, cx)),
+                        |this, badge| this.child(badge),
+                    )
                     .children(plugin_statuses)
                     .children(status)
                     .children(self.render_update_chip(cx))
+                    .child({
+                        let (running_count, waiting_count) = self.agent_activity_counts(cx);
+                        let active = self.mission_control_open;
+                        h_flex()
+                            .id("titlebar-mission-control")
+                            .h(px(24.))
+                            .px(px(6.))
+                            .gap(px(5.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .when(active, |this| this.bg(colors.ghost_element_selected))
+                            .hover(|style| style.bg(colors.ghost_element_hover))
+                            .tooltip(Tooltip::with_keys(t!("mission-title"), "⌘⇧O"))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_mission_control(&ToggleMissionControl, window, cx)
+                            }))
+                            .map(|this| {
+                                if waiting_count > 0 {
+                                    this.child(Indicator::dot(Color::Warning)).child(
+                                        Label::new(format!("{waiting_count}"))
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Warning),
+                                    )
+                                } else if running_count > 0 {
+                                    this.child(
+                                        Spinner::new().size(IconSize::XSmall).color(Color::Accent),
+                                    )
+                                    .child(
+                                        Label::new(format!("{running_count}"))
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Accent),
+                                    )
+                                } else {
+                                    this.child(
+                                        Icon::new(IconName::Sparkle).size(IconSize::Small).color(
+                                            if active { Color::Accent } else { Color::Muted },
+                                        ),
+                                    )
+                                }
+                            })
+                    })
                     .child(
                         IconButton::new("command-palette", IconName::Search)
                             .tooltip(Tooltip::with_keys(t!("titlebar-command-palette"), "⌘K"))
@@ -6301,6 +6417,7 @@ impl Render for HubView {
                 Some(search_page) => search_page,
                 None => self.render_placeholder(cx).into_any_element(),
             },
+            ShownTab::MissionControl => self.render_mission_control_page(cx),
             ShownTab::File(path) => match self.file_tabs.iter().find(|tab| tab.path == path) {
                 Some(tab) => div()
                     .flex_1()
@@ -6337,10 +6454,12 @@ impl Render for HubView {
                 .on_action(cx.listener(Self::open_session_search))
                 .on_action(cx.listener(Self::open_command_palette))
                 .on_action(cx.listener(Self::open_quick_file))
+                .on_action(cx.listener(Self::toggle_mission_control))
                 .on_action(cx.listener(Self::toggle_left_dock))
                 .on_action(cx.listener(Self::toggle_right_dock))
                 .on_action(cx.listener(Self::toggle_files))
                 .on_action(cx.listener(Self::toggle_changes))
+                .on_action(cx.listener(Self::toggle_terminal))
                 .on_action(cx.listener(Self::reload_sessions))
                 .on_action(cx.listener(Self::reload_all_sessions))
                 .on_action(cx.listener(|this, _: &IncreaseTextSize, _, cx| {
@@ -6446,6 +6565,11 @@ impl Render for HubView {
                 .children(
                     self.chat_actions_menu
                         .and_then(|position| self.render_chat_actions_menu(position, cx)),
+                )
+                .children(
+                    self.worktree_menu
+                        .as_ref()
+                        .map(|menu| self.render_worktree_menu(menu, cx)),
                 )
                 .children(self.render_command_palette(cx));
         crate::window_frame::decorate(content, window, cx)

@@ -662,6 +662,7 @@ pub async fn rename_session(
 
 /// The bridge's command; hidden from the command menu.
 pub const NAVIGATE_COMMAND: &str = "pi-gpui-navigate";
+pub const MODE_COMMAND: &str = "pi-gpui-mode";
 
 #[cfg(test)]
 mod tests {
