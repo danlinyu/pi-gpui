@@ -583,6 +583,26 @@ file-image-failed = Could not show the image: { $error }
 file-image-too-large = This image is too large to show here.
 file-preview = Preview
 file-source = Source
+file-wrap = Wrap
+file-wrap-hint-on = Long lines wrap
+file-wrap-hint-off = Long lines scroll sideways
+# { $count } is a number that picks the form; { $shown } is { $count }
+# written for reading: "1,204".
+file-status-lines = { $count ->
+    [one] { $shown } line
+   *[other] { $shown } lines
+}
+file-status-chars = { $count ->
+    [one] { $shown } character
+   *[other] { $shown } characters
+}
+file-status-eol-mixed = mixed line endings
+# The size of the file in the footer of a file tab. { $size } is the number
+# in that unit: "512", "1.5".
+file-status-bytes = { $size } B
+file-status-kilobytes = { $size } KB
+file-status-megabytes = { $size } MB
+file-status-gigabytes = { $size } GB
 
 ## Settings
 
@@ -643,15 +663,21 @@ settings-mention-color-green = Green
 settings-mention-color-amber = Amber
 settings-mention-color-purple = Purple
 settings-mention-color-red = Red
+settings-file-tabs = File tabs
+settings-file-tabs-about = Where files from the Files panel open.
+settings-file-tabs-tabs = Tabs
+settings-file-tabs-pane = Side pane
 settings-fonts = Fonts
 settings-interface-font = Interface font
 settings-interface-font-about = Font family of the whole interface. ".SystemUIFont" is the system font.
+settings-interface-size = Interface size
+settings-interface-size-about = Makes the interface bigger or smaller: its text, icons, rows and buttons. Messages and code keep their own sizes.
 settings-message-size = Message size
 settings-message-size-about = Text size of your messages and the agent's answers.
 settings-code-font = Code font
 settings-code-font-about = Font family of code blocks, tool output and inline code.
 settings-code-size = Code size
-settings-code-size-about = Text size of code blocks and tool output.
+settings-code-size-about = Text size of code blocks in messages and of open files.
 
 ## Settings: logging pi in to a model provider
 

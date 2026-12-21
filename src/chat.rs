@@ -13,18 +13,19 @@ mod slash;
 mod tree;
 mod usage;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{
     AnyElement, App, AsyncApp, Context, Corner, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Global, KeyBinding, ListAlignment, ListState, MouseButton, ScrollHandle,
-    SharedString, Subscription, Task, WeakEntity, Window, actions, anchored, deferred, div, list,
-    px,
+    Focusable, FontWeight, Global, KeyBinding, ListAlignment, ListState, MouseButton, Pixels,
+    ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions, anchored,
+    deferred, div, list, px,
 };
 use serde_json::{Value, json};
 
@@ -95,8 +96,10 @@ const PICKER_REOPEN_GUARD: Duration = Duration::from_millis(250);
 /// the foreground thread long enough to delay input.
 const MAX_RECORDS_PER_UPDATE: usize = 256;
 const LIST_OVERDRAW: f32 = 600.;
-/// Horizontal row padding; the fork button sits in the left one.
+/// Horizontal row padding at scale 1; the fork button sits in the left one.
 const ROW_GUTTER: f32 = 28.;
+/// Room between the fork button and the message it belongs to.
+const FORK_BUTTON_GAP: f32 = 8.;
 const ROW_GROUP: &str = "chat-row";
 const TOOL_OUTPUT_PREVIEW_LINES: usize = 12;
 const TOOL_OUTPUT_PREVIEW_CHARS: usize = 2_000;
@@ -221,6 +224,37 @@ impl Global for TreePreviewHeight {}
 /// Smallest preview, and the least the list above it keeps.
 const TREE_PREVIEW_MIN: f32 = 60.;
 const TREE_LIST_MIN: f32 = 90.;
+
+/// Horizontal padding of a chat row. The left one holds the fork button,
+/// which follows `ui_font_scale`: 2 px, the button, and the gap to the
+/// message, 28 px in all at scale 1. A bigger button gets a wider padding,
+/// or it would lie over the first letters of the message from about 1.5.
+/// A smaller one does not narrow it, and the padding is whole pixels: up
+/// to scale 1 a message stands where it always did, and above it the
+/// message moves in by no more than the button grew.
+fn row_gutter(settings: &crate::settings::Settings) -> Pixels {
+    let needed = px(2.) + ButtonSize::Compact.height(settings) + px(FORK_BUTTON_GAP);
+    needed.ceil().max(px(ROW_GUTTER))
+}
+
+/// Where the fork button starts, from the left edge of the message: its
+/// own width and the gap before that edge.
+fn fork_buttons_left(settings: &crate::settings::Settings) -> Pixels {
+    -(ButtonSize::Compact.height(settings) + px(FORK_BUTTON_GAP))
+}
+
+/// Where the fork button starts, from the top of the message. One button is
+/// level with the first text line; with the "go back" button under it, the
+/// two sit around the middle of that line. Message text does not scale, so
+/// the middles stay (9 and 10 px down) and the buttons grow around them.
+fn fork_buttons_top(two: bool, settings: &crate::settings::Settings) -> Pixels {
+    let button = ButtonSize::Compact.height(settings);
+    if two {
+        px(10.) - button
+    } else {
+        px(9.) - button / 2.
+    }
+}
 
 fn details_expanded(cx: &App) -> bool {
     cx.try_global::<DetailsExpanded>()
@@ -637,8 +671,8 @@ pub struct ChatView {
     _mention_task: Task<()>,
     /// Position while stepping through previous user messages with Up/Down.
     history_index: Option<usize>,
-    /// Exact composer text placed by history navigation; any edit or cursor
-    /// move off the end leaves history mode so user edits are never overwritten.
+    /// Exact composer text placed by history navigation; any edit leaves
+    /// history mode, so Up and Down never overwrite text the user typed.
     history_recalled: Option<SharedString>,
     compacting: bool,
     tree: Option<TreeView>,
@@ -758,24 +792,16 @@ impl ChatView {
                 let file = this.session_file.clone();
                 crate::drafts::set(cx, file.as_deref(), &text);
             }
-            if this.history_index.is_some() {
-                let state = composer.read(cx);
-                let text = state.text();
-                let at_end = state.cursor() == Some(text.len());
-                if !at_end || this.history_recalled.as_ref() != Some(&text) {
-                    this.history_index = None;
-                    this.history_recalled = None;
-                }
-            }
             if this.slash_matches(cx).is_empty() && this.mention_token(cx).is_some() {
                 this.ensure_mention_index(cx);
             }
-            let passthrough = !this.slash_matches(cx).is_empty()
-                || !this.mention_matches(cx).is_empty()
-                || this.history_passthrough(cx);
-            composer.update(cx, |composer, _| {
-                composer.set_vertical_passthrough(passthrough)
-            });
+            if this.history_index.is_some()
+                && this.history_recalled.as_ref() != Some(&composer.read(cx).text())
+            {
+                this.history_index = None;
+                this.history_recalled = None;
+            }
+            this.sync_composer_vertical_passthrough(cx);
             cx.notify();
         });
         // Plugin buttons in the composer reflect plugin state (e.g. recording),
@@ -804,6 +830,9 @@ impl ChatView {
         let appearance_subscriptions = [
             cx.observe_global::<crate::settings::Settings>(|this, cx| {
                 this.list_state.reset(this.rows.len());
+                if let Some(viewer) = &this.log_viewer {
+                    viewer.remeasure();
+                }
                 cx.notify();
             }),
             cx.observe_global::<crate::ui::Theme>(|this, cx| {
@@ -1107,7 +1136,7 @@ impl ChatView {
                         .flex_none()
                         .max_w(px(360.))
                         .gap(px(5.))
-                        .h(px(22.))
+                        .h(ui_px(22., cx))
                         .px(px(7.))
                         .rounded(px(5.))
                         .border_1()
@@ -2144,7 +2173,7 @@ impl ChatView {
             }
             "get_last_assistant_text" => match data["text"].as_str() {
                 Some(text) if !text.is_empty() => {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+                    crate::platform::write_clipboard(cx, text.to_string());
                     self.push_notice(Tone::Info, t!("chat-copied-the-last-answer"));
                 }
                 _ => self.push_notice(Tone::Info, t!("chat-nothing-to-copy")),
@@ -2331,74 +2360,9 @@ impl ChatView {
         cx.propagate();
     }
 
-    fn has_prompt_history(&self) -> bool {
-        self.rows.iter().any(|row| match row {
-            Row::User { text, .. } => !sessions::typed_text(text).trim().is_empty(),
-            _ => false,
-        })
-    }
-
-    fn history_passthrough(&self, cx: &App) -> bool {
-        if self.tree.is_some() || self.model_picker.is_some() || self.dialog.is_some() {
-            return false;
-        }
-        if self.history_index.is_some() {
-            return true;
-        }
-        self.composer.read(cx).text().is_empty() && self.has_prompt_history()
-    }
-
-    fn sync_composer_vertical_passthrough(&mut self, cx: &mut Context<Self>) {
-        let passthrough = !self.slash_matches(cx).is_empty()
-            || !self.mention_matches(cx).is_empty()
-            || self.history_passthrough(cx);
-        self.composer.update(cx, |composer, _| {
-            composer.set_vertical_passthrough(passthrough)
-        });
-    }
-
-    fn history_up(&mut self, _: &HistoryUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step_prompt_history(-1, cx);
-    }
-
-    fn history_down(&mut self, _: &HistoryDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step_prompt_history(1, cx);
-    }
-
-    fn step_prompt_history(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if !self.slash_matches(cx).is_empty()
-            || !self.mention_matches(cx).is_empty()
-            || self.tree.is_some()
-            || self.model_picker.is_some()
-            || self.dialog.is_some()
-        {
-            cx.propagate();
-            return;
-        }
-        let entries = collect_prompt_history(&self.rows);
-        let next = step_history_index(self.history_index, entries.len(), delta);
-        if next == self.history_index {
-            return;
-        }
-        self.history_index = next;
-        match next {
-            Some(index) => {
-                let normalized: SharedString = entries[index].replace("\r\n", "\n").into();
-                self.history_recalled = Some(normalized.clone());
-                self.composer
-                    .update(cx, |composer, cx| composer.set_text(normalized, cx));
-            }
-            None => {
-                self.history_recalled = None;
-                self.composer.update(cx, |composer, cx| composer.clear(cx));
-            }
-        }
-        self.sync_composer_vertical_passthrough(cx);
-        cx.notify();
-    }
-
     /// The `@query` being typed at the cursor, as its range and query string.
     pub(super) fn mention_token(&self, cx: &App) -> Option<(std::ops::Range<usize>, String)> {
+        // A recalled message keeps Up and Down for history, like the slash menu.
         if self.tree.is_some() || self.model_picker.is_some() || self.history_index.is_some() {
             return None;
         }
@@ -2416,13 +2380,16 @@ impl ChatView {
     }
 
     fn mention_matches(&self, cx: &App) -> Vec<usize> {
-        let mention::IndexState::Loaded { entries, .. } = &self.mention_state else {
+        let mention::IndexState::Loaded {
+            entries, matches, ..
+        } = &self.mention_state
+        else {
             return Vec::new();
         };
         let Some((_, query)) = self.mention_token(cx) else {
             return Vec::new();
         };
-        mention::matching(entries, &query)
+        matches.matching(entries, &query)
     }
 
     fn mention_loading_visible(&self, cx: &App) -> bool {
@@ -2448,8 +2415,13 @@ impl ChatView {
             }
         }
         let workspace = self.workspace.clone();
-        let load = cx.background_spawn(async move { mention::list_workspace_files(&workspace) });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let load = cx.background_spawn({
+            let cancel = cancel.clone();
+            async move { mention::list_workspace_files(&workspace, &cancel) }
+        });
         self._mention_task = cx.spawn(async move |this, cx| {
+            let _cancel = mention::CancelOnDrop(cancel);
             let entries = load.await;
             this.update(cx, |this, cx| {
                 let was_loading = matches!(this.mention_state, mention::IndexState::Loading);
@@ -2457,6 +2429,7 @@ impl ChatView {
                     entries,
                     loaded_at: Instant::now(),
                     refreshing: false,
+                    matches: mention::MatchCache::default(),
                 };
                 if was_loading {
                     this.mention_highlight = 0;
@@ -2503,6 +2476,80 @@ impl ChatView {
         });
         self.mention_highlight = 0;
         self.mention_scroll.scroll_to_item(0);
+        cx.notify();
+    }
+    fn has_prompt_history(&self) -> bool {
+        self.rows.iter().any(|row| match row {
+            Row::User { text, .. } => !sessions::typed_text(text).trim().is_empty(),
+            _ => false,
+        })
+    }
+
+    fn history_passthrough(&self, cx: &App) -> bool {
+        if self.tree.is_some() || self.model_picker.is_some() || self.dialog.is_some() {
+            return false;
+        }
+        if self.history_index.is_some() {
+            return true;
+        }
+        self.composer.read(cx).text().is_empty() && self.has_prompt_history()
+    }
+
+    /// Up and Down go to the slash or `@` menu while it is open; prompt history only
+    /// gets them at the first and last row, so a recalled multi-line message
+    /// can still be walked line by line.
+    fn sync_composer_vertical_passthrough(&mut self, cx: &mut Context<Self>) {
+        let menu_open = !self.slash_matches(cx).is_empty() || !self.mention_matches(cx).is_empty();
+        let history = !menu_open && self.history_passthrough(cx);
+        self.composer.update(cx, |composer, _| {
+            composer.set_vertical_passthrough(menu_open);
+            composer.set_edge_passthrough(history);
+        });
+    }
+
+    fn history_up(&mut self, _: &HistoryUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_prompt_history(-1, cx);
+    }
+
+    fn history_down(&mut self, _: &HistoryDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_prompt_history(1, cx);
+    }
+
+    fn step_prompt_history(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if !self.slash_matches(cx).is_empty()
+            || !self.mention_matches(cx).is_empty()
+            || self.tree.is_some()
+            || self.model_picker.is_some()
+            || self.dialog.is_some()
+        {
+            cx.propagate();
+            return;
+        }
+        let entries = collect_prompt_history(&self.rows);
+        let next = step_history_index(self.history_index, entries.len(), delta);
+        if next == self.history_index {
+            return;
+        }
+        self.history_index = next;
+        match next {
+            Some(index) => {
+                let normalized: SharedString = entries[index].replace("\r\n", "\n").into();
+                self.history_recalled = Some(normalized.clone());
+                // Like pi's terminal: the cursor lands where the next press
+                // in the same direction leaves the message.
+                self.composer.update(cx, |composer, cx| {
+                    composer.set_text(normalized, cx);
+                    if delta < 0 {
+                        composer.move_cursor_to_start(cx);
+                    }
+                });
+            }
+            None => {
+                self.history_recalled = None;
+                self.composer.update(cx, |composer, cx| composer.clear(cx));
+            }
+        }
+        self.sync_composer_vertical_passthrough(cx);
         cx.notify();
     }
 
@@ -3251,7 +3298,7 @@ impl ChatView {
 
     fn copy_selection(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.selection.read(cx).selected_text() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            crate::platform::write_clipboard(cx, text);
         }
     }
 
@@ -3703,7 +3750,7 @@ impl ChatView {
                                         .when(!body.is_empty(), |this| this.mb(px(6.)))
                                         .children(skills.iter().map(|skill| {
                                             h_flex()
-                                                .h(px(20.))
+                                                .h(ui_px(20., cx))
                                                 .px(px(6.))
                                                 .gap(px(4.))
                                                 .rounded(px(4.))
@@ -3882,7 +3929,7 @@ impl ChatView {
                     .child(
                         h_flex()
                             .gap(px(6.))
-                            .h(px(28.))
+                            .h(ui_px(28., cx))
                             .pl(px(8.))
                             .pr(px(4.))
                             .bg(colors.panel_background)
@@ -4155,7 +4202,8 @@ impl ChatView {
                 .items_center()
                 .justify_center()
                 .h_full()
-                .w(px(20.))
+                // A button the size of its icon's row: scales with the pill.
+                .w(ui_px(20., cx))
                 .map(|this| match sent_at {
                     Some(_) => this
                         .rounded_r(px(4.))
@@ -4178,7 +4226,7 @@ impl ChatView {
                         }
                         _ => return,
                     };
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    crate::platform::write_clipboard(cx, text);
                 }))
                 .child(
                     Icon::new(IconName::Copy)
@@ -4221,7 +4269,7 @@ impl ChatView {
             .w_full()
             .flex()
             .justify_center()
-            .px(px(ROW_GUTTER))
+            .px(row_gutter(crate::settings::Settings::get(cx)))
             .py(px(6.))
             .child(
                 div()
@@ -4238,9 +4286,10 @@ impl ChatView {
                         this.child(
                             h_flex()
                                 .absolute()
-                                .top(px(-11.))
+                                // Astride the row's top edge at every scale.
+                                .top(ui_px(-11., cx))
                                 .right(px(8.))
-                                .h(px(17.))
+                                .h(ui_px(17., cx))
                                 .rounded(px(5.))
                                 .border_1()
                                 .border_color(colors.border_variant)
@@ -4285,13 +4334,14 @@ impl ChatView {
                     .when(forkable, |this| {
                         // In the row's left gutter, which is part of the row's
                         // hover area, so the button stays while the pointer moves to it.
+                        let settings = crate::settings::Settings::get(cx);
+                        let top = fork_buttons_top(jump.is_some(), settings);
+                        let left = fork_buttons_left(settings);
                         this.child(
                             v_flex()
                                 .absolute()
-                                // Two buttons sit around the middle of the
-                                // first text line, one is level with it.
-                                .top(px(if jump.is_some() { -8. } else { 0. }))
-                                .left(px(-(ROW_GUTTER - 2.)))
+                                .top(top)
+                                .left(left)
                                 .opacity(0.)
                                 .group_hover(ROW_GROUP, |style| style.opacity(1.))
                                 .child(
@@ -4440,7 +4490,8 @@ impl ChatView {
                 .toggle_state(index == highlighted)
                 .start_slot(
                     div()
-                        .w(px(14.))
+                        // The check mark's column: as wide as the icon gets.
+                        .w(ui_px(14., cx))
                         .flex()
                         .justify_center()
                         .when(is_current, |this| {
@@ -4570,7 +4621,7 @@ impl ChatView {
         let chip = h_flex()
             .id("model-chip")
             .gap(px(4.))
-            .h(px(22.))
+            .h(ui_px(22., cx))
             .px(px(6.))
             .min_w(px(0.))
             .rounded(px(5.))
@@ -4835,7 +4886,7 @@ impl ChatView {
         h_flex()
             .id("execution-mode-chip")
             .flex_none()
-            .h(px(22.))
+            .h(ui_px(22., cx))
             .px(px(6.))
             .gap(px(4.))
             .rounded(px(5.))
@@ -4968,6 +5019,10 @@ impl ChatView {
         };
         let menu_open = slash_menu.is_some() || mention_menu.is_some();
         let history_active = !menu_open && self.history_passthrough(cx);
+        // Opening a dialog, the tree or the model picker turns history off too.
+        self.composer.update(cx, |composer, _| {
+            composer.set_edge_passthrough(history_active)
+        });
         let text_now = self.composer.read(cx).text();
         let has_text = !text_now.trim().is_empty();
         let is_shell_input = parse_shell_command(&text_now, self.shell_mode).is_some();
@@ -4977,7 +5032,7 @@ impl ChatView {
 
         // Fixed height, so the list does not jump when activity appears.
         let activity_line = h_flex()
-            .h(px(22.))
+            .h(ui_px(22., cx))
             .gap(px(6.))
             .when_some(self.activity(), |this, activity| {
                 this.child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
@@ -5383,6 +5438,9 @@ impl Render for ChatView {
             .size_full()
             .bg(colors.editor_background)
             .text_color(colors.text)
+            // "Message size", which the interface scale leaves alone. Your
+            // own messages inherit it; an answer's markdown sets the same
+            // size itself, and interface text here has sizes of its own.
             .text_size(px(crate::settings::Settings::get(cx).agent_font_size))
             .line_height(px(crate::settings::Settings::get(cx).agent_line_height()))
             .children(self.render_connection_banner(cx))
@@ -5894,10 +5952,10 @@ fn tool_result_text(name: &str, result: &Value) -> String {
 }
 
 /// Language token inferred from a file-oriented tool's detail string (e.g.
-/// `src/chat.rs` or `src/chat.rs:10-40`).
+/// `src/chat.rs` or `src/chat.rs:10-40`). The detail is the whole path, which
+/// may contain spaces.
 fn tool_output_language(detail: &str) -> Option<&str> {
-    let token = detail.split_whitespace().next()?;
-    let trimmed = token.trim_matches(['"', '\'']);
+    let trimmed = detail.trim().trim_matches(['"', '\'']);
     let without_lines = match trimmed.rsplit_once(':') {
         Some((head, tail))
             if !head.is_empty()
@@ -5929,23 +5987,31 @@ fn tool_output_spans(
 ) -> Vec<(std::ops::Range<usize>, crate::selectable::SpanStyle)> {
     if crate::highlight::looks_like_diff(output, name == "edit") {
         return crate::highlight::highlight_diff(output, colors)
-            .into_iter()
+            .iter()
             .map(|(range, color, background)| {
                 (
-                    range,
+                    range.clone(),
                     crate::selectable::SpanStyle {
-                        color: Some(color),
-                        background,
+                        color: Some(*color),
+                        background: *background,
                         ..Default::default()
                     },
                 )
             })
             .collect();
     }
-    if matches!(name, "read" | "write")
-        && let Some(language) = tool_output_language(detail)
-        && let Some(highlights) =
-            crate::highlight::highlight(output, Some(language), &colors.syntax)
+    // Only `read` shows file content; `write` answers with a status line.
+    if name != "read" {
+        return Vec::new();
+    }
+    // A longer preview ends with a "… N more lines" note, which is not code.
+    let code = if output.lines().count() > TOOL_OUTPUT_PREVIEW_LINES {
+        output.rsplit_once('\n').map_or(output, |(code, _)| code)
+    } else {
+        output
+    };
+    if let Some(language) = tool_output_language(detail)
+        && let Some(highlights) = crate::highlight::highlight(code, Some(language), &colors.syntax)
     {
         return highlights
             .iter()
@@ -6050,24 +6116,23 @@ fn truncate_chars(text: &str, limit: usize) -> String {
     }
 }
 
-/// Previous user prompts in chronological order, collapsing consecutive
-/// duplicates and restoring `/skill:` commands from expanded skill blocks.
+/// Previous user prompts in chronological order, restoring `/skill:` commands
+/// from expanded skill blocks. Like pi's terminal, a repeated prompt appears
+/// once, at the place it was last sent.
 fn collect_prompt_history(rows: &[Row]) -> Vec<String> {
+    let mut seen = HashSet::new();
     let mut history: Vec<String> = Vec::new();
-    for row in rows {
+    for row in rows.iter().rev() {
         let Row::User { text, .. } = row else {
             continue;
         };
         let typed = sessions::typed_text(text);
         let trimmed = typed.trim();
-        if trimmed.is_empty() {
-            continue;
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            history.push(trimmed.to_string());
         }
-        if history.last().is_some_and(|previous| previous == trimmed) {
-            continue;
-        }
-        history.push(trimmed.to_string());
     }
+    history.reverse();
     history
 }
 
@@ -6080,7 +6145,8 @@ fn step_history_index(current: Option<usize>, len: usize, delta: isize) -> Optio
     if delta < 0 {
         match current {
             None => Some(len - 1),
-            Some(index) => Some(index.saturating_sub(1)),
+            // The history can shrink while browsing (moving in the session tree).
+            Some(index) => Some(index.min(len).saturating_sub(1)),
         }
     } else if delta > 0 {
         match current {
@@ -6095,6 +6161,36 @@ fn step_history_index(current: Option<usize>, len: usize, delta: isize) -> Optio
 
 #[cfg(test)]
 mod tests {
+
+    /// At scale 1 the padding is 28 px and the buttons stand at (-26, 0),
+    /// or (-26, -8) when there are two, as they always did. At 2 the button
+    /// is 36 px: with the fixed padding it covered 10 px of the message.
+    #[test]
+    fn the_fork_button_stays_between_the_row_edge_and_the_message() {
+        for (scale, gutter, left, one, two) in [
+            (0.8, 28., -22.4, 1.8, -4.4),
+            (1., 28., -26., 0., -8.),
+            (1.2, 32., -29.6, -1.8, -11.6),
+            (2., 46., -44., -9., -26.),
+        ] {
+            let settings = crate::settings::Settings {
+                ui_font_scale: scale,
+                ..Default::default()
+            };
+            let near = |pixels: Pixels, expected: f32| (pixels - px(expected)).abs() < px(0.001);
+            assert_eq!(row_gutter(&settings), px(gutter));
+            assert!(near(fork_buttons_left(&settings), left));
+            assert!(near(fork_buttons_top(false, &settings), one));
+            assert!(near(fork_buttons_top(true, &settings), two));
+            // Inside the padding, and clear of the message.
+            let button = ButtonSize::Compact.height(&settings);
+            assert!(fork_buttons_left(&settings) >= -row_gutter(&settings));
+            assert!(near(
+                fork_buttons_left(&settings) + button,
+                -FORK_BUTTON_GAP
+            ));
+        }
+    }
 
     #[test]
     fn tail_keeps_the_newest_lines() {
@@ -6253,6 +6349,7 @@ mod tests {
         assert_eq!(tool_output_language("Cargo.toml"), Some("toml"));
         assert_eq!(tool_output_language("Makefile"), Some("makefile"));
         assert_eq!(tool_output_language("README"), None);
+        assert_eq!(tool_output_language("My Docs/notes.rs"), Some("rs"));
 
         let edit_result = json!({
             "content": [{ "type": "text", "text": "Successfully replaced text in src/a.rs." }],
@@ -6269,10 +6366,24 @@ mod tests {
         assert_eq!(diff_spans.len(), 2);
         let code_spans = tool_output_spans("read", "src/a.rs", "fn main() {}\n", &colors);
         assert!(!code_spans.is_empty());
+        // `write` answers with a status line, not the file.
+        let write_spans = tool_output_spans(
+            "write",
+            "src/new.go",
+            "Successfully wrote to src/new.go",
+            &colors,
+        );
+        assert!(write_spans.is_empty());
+        // The "… N more lines" note under a long read stays plain.
+        let preview = preview_lines(&"let x = 1;\n".repeat(TOOL_OUTPUT_PREVIEW_LINES + 9));
+        let note_start = preview.rfind('\n').unwrap() + 1;
+        let read_spans = tool_output_spans("read", "src/a.rs", &preview, &colors);
+        assert!(!read_spans.is_empty());
+        assert!(read_spans.iter().all(|(range, _)| range.end <= note_start));
     }
 
     #[test]
-    fn prompt_history_deduplicates_consecutive_entries_and_steps_cleanly() {
+    fn prompt_history_keeps_last_occurrence_and_steps_cleanly() {
         let user = |text: &str| Row::User {
             at: None,
             text: SharedString::from(text.to_string()),
@@ -6286,10 +6397,11 @@ mod tests {
             user(
                 "<skill name=\"commit\" location=\"/tmp/SKILL.md\">\nReferences are relative to /tmp.\n\nbody\n</skill>\n\nfix bug",
             ),
+            user("second"),
             user("first"),
         ];
         let history = collect_prompt_history(&rows);
-        assert_eq!(history, vec!["first", "/skill:commit fix bug", "first"]);
+        assert_eq!(history, vec!["/skill:commit fix bug", "second", "first"]);
 
         // Stepping Up from empty starts at the newest and stops at 0.
         assert_eq!(step_history_index(None, 3, -1), Some(2));
@@ -6302,6 +6414,9 @@ mod tests {
         assert_eq!(step_history_index(None, 3, 1), None);
         // Empty history stays None.
         assert_eq!(step_history_index(None, 0, -1), None);
+        // A history that shrank while browsing never yields an index past its end.
+        assert_eq!(step_history_index(Some(5), 3, -1), Some(2));
+        assert_eq!(step_history_index(Some(5), 3, 1), None);
     }
 
     #[test]

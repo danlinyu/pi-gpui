@@ -583,6 +583,28 @@ file-image-failed = Не вдалося показати зображення: {
 file-image-too-large = Це зображення завелике, щоб показати його тут.
 file-preview = Перегляд
 file-source = Джерело
+file-wrap = Перенос
+file-wrap-hint-on = Довгі рядки переносяться
+file-wrap-hint-off = Довгі рядки прокручуються горизонтально
+# { $count } is a number that picks the form; { $shown } is { $count }
+# written for reading: "1,204".
+file-status-lines = { $count ->
+    [one] { $shown } рядок
+    [few] { $shown } рядки
+   *[many] { $shown } рядків
+}
+file-status-chars = { $count ->
+    [one] { $shown } символ
+    [few] { $shown } символи
+   *[many] { $shown } символів
+}
+file-status-eol-mixed = змішані закінчення рядків
+# The size of the file in the footer of a file tab. { $size } is the number
+# in that unit: "512", "1.5".
+file-status-bytes = { $size } Б
+file-status-kilobytes = { $size } КБ
+file-status-megabytes = { $size } МБ
+file-status-gigabytes = { $size } ГБ
 
 ## Settings
 
@@ -643,15 +665,21 @@ settings-mention-color-green = Зелений
 settings-mention-color-amber = Бурштиновий
 settings-mention-color-purple = Фіолетовий
 settings-mention-color-red = Червоний
+settings-file-tabs = Вкладки файлів
+settings-file-tabs-about = Де відкриваються файли з панелі файлів.
+settings-file-tabs-tabs = Вкладки
+settings-file-tabs-pane = Бічна панель
 settings-fonts = Шрифти
 settings-interface-font = Шрифт інтерфейсу
 settings-interface-font-about = Шрифт усього інтерфейсу. ".SystemUIFont" означає системний шрифт.
+settings-interface-size = Розмір інтерфейсу
+settings-interface-size-about = Робить інтерфейс більшим або меншим: його текст, значки, рядки й кнопки. Повідомлення та код зберігають свої розміри.
 settings-message-size = Розмір повідомлень
 settings-message-size-about = Розмір тексту ваших повідомлень і відповідей агента.
 settings-code-font = Шрифт коду
 settings-code-font-about = Шрифт блоків коду, виводу інструментів і коду в рядку.
 settings-code-size = Розмір коду
-settings-code-size-about = Розмір тексту в блоках коду й виводі інструментів.
+settings-code-size-about = Розмір тексту в блоках коду в повідомленнях і у відкритих файлах.
 
 ## Settings: logging pi in to a model provider
 

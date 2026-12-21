@@ -4,6 +4,7 @@ use gpui::{App, FontWeight, Pixels, SharedString, Window, div, prelude::*, pulsa
 
 use super::animation::phase;
 use super::theme::Color;
+use crate::settings::Settings;
 
 const PULSE_PERIOD: Duration = Duration::from_millis(1600);
 
@@ -17,22 +18,21 @@ pub enum LabelSize {
 }
 
 impl LabelSize {
-    pub fn pixels(self) -> Pixels {
+    /// Font size and line height at scale 1.
+    fn base(self) -> (f32, f32) {
         match self {
-            LabelSize::Large => px(16.),
-            LabelSize::Default => px(14.),
-            LabelSize::Small => px(12.),
-            LabelSize::XSmall => px(11.),
+            LabelSize::Large => (16., 22.),
+            LabelSize::Default => (14., 20.),
+            LabelSize::Small => (12., 17.),
+            LabelSize::XSmall => (11., 15.),
         }
     }
 
-    pub(crate) fn line_height(self) -> Pixels {
-        match self {
-            LabelSize::Large => px(22.),
-            LabelSize::Default => px(20.),
-            LabelSize::Small => px(17.),
-            LabelSize::XSmall => px(15.),
-        }
+    /// Font size and line height in pixels. Interface text: both follow
+    /// `ui_font_scale`.
+    pub(crate) fn scaled(self, settings: &Settings) -> (Pixels, Pixels) {
+        let (font_size, line_height) = self.base();
+        (settings.ui_px(font_size), settings.ui_px(line_height))
     }
 }
 
@@ -95,18 +95,15 @@ impl Label {
 
 impl RenderOnce for Label {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (font_size, line_height) = self.size.scaled(Settings::get(cx));
         div()
-            .text_size(self.size.pixels())
-            .line_height(self.size.line_height())
+            .text_size(font_size)
+            .line_height(line_height)
             .text_color(self.color.text(cx))
             .when_some(self.weight, |this, weight| this.font_weight(weight))
             .when(self.italic, |this| this.italic())
             .when(self.monospace, |this| {
-                this.font_family(
-                    crate::settings::Settings::get(cx)
-                        .buffer_font_family
-                        .clone(),
-                )
+                this.font_family(Settings::get(cx).buffer_font_family.clone())
             })
             .when(self.truncate, |this| this.min_w(px(0.)).truncate())
             .child(self.text)

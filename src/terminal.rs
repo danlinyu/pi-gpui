@@ -420,7 +420,7 @@ impl Render for TerminalPanel {
 
         let toolbar = h_flex()
             .flex_none()
-            .h(px(30.))
+            .h(ui_px(30., cx))
             .pl(px(10.))
             .pr(px(6.))
             .gap(px(6.))

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, Focusable, FontWeight, HighlightStyle,
+    AnyElement, App, Context, ElementId, Entity, Focusable, FontWeight, HighlightStyle, Pixels,
     ScrollHandle, SharedString, StyledText, Subscription, Task, Window, div, px,
 };
 
@@ -18,12 +18,31 @@ use super::{
 };
 use crate::session_search::{self, Query, Results, Role};
 use crate::sessions;
+use crate::settings::Settings;
 use crate::text_input::{self, TextInput};
 use crate::ui::prelude::*;
 
 pub(super) const SEARCH_CONTEXT: &str = "SessionSearch";
 /// Typing pauses this long before a search starts.
 const DEBOUNCE: Duration = Duration::from_millis(150);
+/// Width at scale 1 of the column that says whose line a hit is.
+const ROLE_COLUMN: f32 = 26.;
+
+/// Left margin of a hit under the title of its session. The title's text
+/// starts after the row's icon and an 8 px gap, and a hit starts 2 px inside
+/// that; both rows have the same padding, so the margin is the icon and
+/// 10 px. The icon follows `ui_font_scale` and takes the margin with it:
+/// 22 px at scale 1.
+fn hit_margin(settings: &Settings) -> Pixels {
+    IconSize::XSmall.pixels(settings) + px(10.)
+}
+
+/// Left margin of the "more lines" note under the hits of a session: where
+/// their role column ends, past the hit's margin and its 10 px of padding.
+/// 58 px at scale 1.
+fn more_margin(settings: &Settings) -> Pixels {
+    hit_margin(settings) + px(10.) + settings.ui_px(ROLE_COLUMN)
+}
 
 pub(super) struct SearchPage {
     pub(super) input: Entity<TextInput>,
@@ -269,7 +288,7 @@ impl HubView {
             div()
                 .id(id)
                 .flex_none()
-                .h(px(22.))
+                .h(ui_px(22., cx))
                 .min_w(px(26.))
                 .px(px(5.))
                 .flex()
@@ -278,7 +297,7 @@ impl HubView {
                 .rounded(px(4.))
                 .border_1()
                 .cursor_pointer()
-                .text_size(px(12.))
+                .text_size(ui_px(12., cx))
                 .font_weight(FontWeight::MEDIUM)
                 .when(on, |this| {
                     this.bg(colors.element_selected)
@@ -468,7 +487,7 @@ impl HubView {
                         ))
                         .items_start()
                         .gap(px(10.))
-                        .ml(px(22.))
+                        .ml(hit_margin(Settings::get(cx)))
                         .px(px(10.))
                         .py(px(4.))
                         .rounded(px(5.))
@@ -481,21 +500,26 @@ impl HubView {
                             this.open_search_result(session_index, Some(hit_index), cx)
                         }))
                         .child(
-                            div().w(px(26.)).flex_none().pt(px(1.)).child(
-                                Label::new(match hit.role {
-                                    Role::User => t!("chat-tree-you"),
-                                    Role::Assistant => "pi".into(),
-                                })
-                                .size(LabelSize::XSmall)
-                                .color(Color::Placeholder),
-                            ),
+                            // The column of the scaled "You" / "pi" labels.
+                            div()
+                                .w(ui_px(ROLE_COLUMN, cx))
+                                .flex_none()
+                                .pt(px(1.))
+                                .child(
+                                    Label::new(match hit.role {
+                                        Role::User => t!("chat-tree-you"),
+                                        Role::Assistant => "pi".into(),
+                                    })
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Placeholder),
+                                ),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
-                                .text_size(px(13.))
-                                .line_height(px(19.))
+                                .text_size(ui_px(13., cx))
+                                .line_height(ui_px(19., cx))
                                 .text_color(colors.text_muted)
                                 .child(StyledText::new(excerpt).with_highlights(ranges)),
                         )
@@ -505,7 +529,7 @@ impl HubView {
             if found.hits.len() >= session_search::LINES_PER_SESSION {
                 rows.push(
                     div()
-                        .ml(px(58.))
+                        .ml(more_margin(Settings::get(cx)))
                         .py(px(2.))
                         .child(
                             Label::new(t!("search-more-lines"))
@@ -530,8 +554,8 @@ impl HubView {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(20.))
-                    .line_height(px(28.))
+                    .text_size(ui_px(20., cx))
+                    .line_height(ui_px(28., cx))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t!("search-title")),
             )
@@ -614,7 +638,7 @@ impl HubView {
 }
 
 /// 12345 → "12,345".
-fn thousands(number: usize) -> String {
+pub(crate) fn thousands(number: usize) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
@@ -624,4 +648,25 @@ fn thousands(number: usize) -> String {
         out.push(digit);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// At scale 1 the margins are the 22 and 58 px they always were. At 2
+    /// the title's icon is 24 px, so its text starts at 10 + 24 + 8 = 42 px
+    /// and a hit, 2 px inside it, at 44: a margin of 34 px. With the fixed
+    /// 22 px the hit started at 32 px, left of the title above it.
+    #[test]
+    fn a_hit_stays_inside_its_sessions_title_at_every_scale() {
+        for (scale, hit, more) in [(0.8, 19.6, 50.4), (1., 22., 58.), (2., 34., 96.)] {
+            let settings = Settings {
+                ui_font_scale: scale,
+                ..Settings::default()
+            };
+            assert!((hit_margin(&settings) - px(hit)).abs() < px(0.001));
+            assert!((more_margin(&settings) - px(more)).abs() < px(0.001));
+        }
+    }
 }

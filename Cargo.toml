@@ -1,7 +1,7 @@
 [package]
 name = "pi-gpui"
 # The app's own version; supported pi versions are in src/pi.rs (MIN_PI, TESTED_PI).
-version = "0.2.37-workbench.4"
+version = "0.2.38-workbench.4"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -69,3 +69,9 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# gpui 0.2.2 pulls xim-ctext 0.3.0 from crates.io, which can't decode the
+# GB2312 and EUC-KR text ibus sends over XIM, and zed-xim panics on it. Zed
+# builds against the fixed decoder in its own xim-rs fork; use the same one.
+[patch.crates-io]
+xim-ctext = { git = "https://github.com/zed-industries/xim-rs", rev = "16f35a2c881b815a2b6cdfd6687988e84f8447d8" }

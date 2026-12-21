@@ -23,11 +23,13 @@ use crate::ui::{SyntaxColors, ThemeColors};
 /// Larger blocks are shown plain; highlighting them would cost frames.
 const MAX_HIGHLIGHTED_BYTES: usize = 100_000;
 const CACHE_LIMIT: usize = 256;
-/// Lines scanned when sniffing whether a tool output is a diff.
+/// Lines and bytes scanned when sniffing whether a tool output is a diff.
 const MAX_DIFF_SNIFF_LINES: usize = 200;
+const MAX_DIFF_SNIFF_BYTES: usize = 64 * 1024;
 
 pub type Highlights = Rc<Vec<(Range<usize>, Hsla)>>;
 pub type StyledHighlight = (Range<usize>, Hsla, Option<Hsla>);
+pub type DiffHighlights = Rc<Vec<StyledHighlight>>;
 
 pub fn is_diff_language(language: Option<&str>) -> bool {
     language.is_some_and(|language| {
@@ -69,10 +71,25 @@ pub fn diff_line_style(line: &str, colors: &ThemeColors) -> Option<(Hsla, Option
 }
 
 /// Line-level diff highlights (foreground + background tint) for `diff`/`patch`
-/// code blocks and diff tool outputs.
-pub fn highlight_diff(text: &str, colors: &ThemeColors) -> Vec<StyledHighlight> {
+/// code blocks and diff tool outputs. Cached by content like `highlight`, so a
+/// block re-rendered every frame is classified once.
+pub fn highlight_diff(text: &str, colors: &ThemeColors) -> DiffHighlights {
     if text.len() > MAX_HIGHLIGHTED_BYTES {
-        return Vec::new();
+        return DiffHighlights::default();
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (
+        text,
+        colors.text_accent,
+        colors.text_muted,
+        colors.info_background,
+        colors.success,
+        colors.error,
+    )
+        .hash(&mut hasher);
+    let key = hasher.finish();
+    if let Some(cached) = DIFF_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return cached;
     }
     let mut spans = Vec::new();
     let mut offset = 0;
@@ -86,29 +103,38 @@ pub fn highlight_diff(text: &str, colors: &ThemeColors) -> Vec<StyledHighlight> 
         }
         offset += len;
     }
+    let spans = Rc::new(spans);
+    DIFF_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, spans.clone());
+    });
     spans
 }
 
-/// Whether `text` looks like a diff (always inspects at most the first
-/// `MAX_DIFF_SNIFF_LINES` lines so multi-megabyte logs stay fast).
+/// Whether `text` looks like a diff. Inspects at most the first
+/// `MAX_DIFF_SNIFF_LINES` lines and `MAX_DIFF_SNIFF_BYTES` bytes, so
+/// multi-megabyte logs stay fast.
 ///
-/// Outside `edit` tools, requires unified diff markers so normal shell output
-/// containing flags or bullet lists is never miscolored.
+/// Outside `edit` tools, requires unified diff markers (`diff --git`, a hunk
+/// header, or `---` directly followed by `+++`) so normal shell output with
+/// flags, bullet lists or `--- FAIL` lines is never miscolored.
 pub fn looks_like_diff(text: &str, is_edit_tool: bool) -> bool {
-    let mut has_old_header = false;
-    let mut has_new_header = false;
-    for line in text.lines().take(MAX_DIFF_SNIFF_LINES) {
-        if line.starts_with("diff --git ") || line.starts_with("@@ -") {
+    let mut end = text.len().min(MAX_DIFF_SNIFF_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut previous_was_old_header = false;
+    for line in text[..end].lines().take(MAX_DIFF_SNIFF_LINES) {
+        if line.starts_with("diff --git ")
+            || (line.starts_with("@@ -") && line[4..].contains(" @@"))
+            || (previous_was_old_header && line.starts_with("+++ "))
+        {
             return true;
         }
-        if line.starts_with("--- ") {
-            has_old_header = true;
-        } else if line.starts_with("+++ ") {
-            has_new_header = true;
-        }
-        if has_old_header && has_new_header {
-            return true;
-        }
+        previous_was_old_header = line.starts_with("--- ");
         if is_edit_tool
             && !line.starts_with("---")
             && !line.starts_with("+++")
@@ -135,6 +161,7 @@ pub fn preload() {
 
 thread_local! {
     static CACHE: RefCell<HashMap<u64, Highlights>> = RefCell::new(HashMap::new());
+    static DIFF_CACHE: RefCell<HashMap<u64, DiffHighlights>> = RefCell::new(HashMap::new());
 }
 
 /// Colored ranges for `code`, or `None` for unknown languages. Results are
@@ -335,8 +362,19 @@ mod tests {
             "Successfully edited\n-12 old\n+12 new\n",
             true
         ));
+        // Headers without `diff --git` or a hunk count only as a pair.
+        assert!(looks_like_diff("--- a/x\n+++ b/x\n-old\n+new\n", false));
+        assert!(!looks_like_diff(
+            "--- FAIL: TestMatches (0.02s)\n- bullet\n+++ build ok\n",
+            false
+        ));
+        assert!(!looks_like_diff("@@ -not a hunk\n- item\n", false));
+        // A diff past the sniffing window is left plain.
+        let late = format!("{}diff --git a/x b/x\n", "x\n".repeat(MAX_DIFF_SNIFF_LINES));
+        assert!(!looks_like_diff(&late, false));
 
         let spans = highlight_diff(diff, &colors);
+        assert!(Rc::ptr_eq(&spans, &highlight_diff(diff, &colors)));
         let style_of = |needle: &str| {
             let start = diff.find(needle).unwrap();
             spans

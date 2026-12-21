@@ -1,12 +1,25 @@
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, ElementId, SharedString, Window, div, prelude::*, px,
+    AnyElement, AnyView, App, ClickEvent, ElementId, Pixels, SharedString, Window, div, prelude::*,
+    px,
 };
 
+use super::icon::IconSize;
 use super::label::{Label, LabelSize};
+use super::scale::ui_px;
 use super::theme::{ActiveTheme as _, Color};
+use crate::settings::Settings;
 
 const ROW_HEIGHT: f32 = 28.;
-const INDENT_WIDTH: f32 = 14.;
+
+/// How far a nested row sits in from its parent, in a list and in the file
+/// tree: the width of the chevron its parent starts with and 2 px more, so
+/// the row starts just left of the icon that follows that chevron. The
+/// chevron follows `ui_font_scale` and takes the step with it; a fixed step
+/// would leave the row inside its parent's chevron from about 1.2. It is
+/// 14 px at scale 1.
+pub fn indent_step(settings: &Settings) -> Pixels {
+    IconSize::XSmall.pixels(settings) + px(2.)
+}
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
@@ -99,8 +112,8 @@ impl RenderOnce for ListItem {
             .items_center()
             .gap(px(6.))
             .w_full()
-            .h(px(ROW_HEIGHT))
-            .pl(px(6. + self.indent_level as f32 * INDENT_WIDTH))
+            .h(ui_px(ROW_HEIGHT, cx))
+            .pl(px(6.) + indent_step(Settings::get(cx)) * self.indent_level as f32)
             .pr(px(4.))
             .rounded(px(5.))
             .when(self.selected, |this| this.bg(colors.ghost_element_selected))
@@ -175,7 +188,7 @@ impl RenderOnce for ListItem {
     }
 }
 
-/// A small status dot.
+/// A small status dot. Like an icon, it follows the interface scale.
 #[derive(IntoElement)]
 pub struct Indicator {
     color: Color,
@@ -191,7 +204,7 @@ impl RenderOnce for Indicator {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         div()
             .flex_none()
-            .size(px(6.))
+            .size(ui_px(6., cx))
             .rounded_full()
             .bg(self.color.icon(cx))
     }
@@ -290,5 +303,26 @@ impl Render for Tooltip {
                     this.child(KeyHint::new(keys))
                 }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The step is the parent's chevron and 2 px: 14 px as it always was at
+    /// scale 1, and 26 px beside the 24 px chevron of scale 2, where a row
+    /// 14 px in would start in the middle of that chevron.
+    #[test]
+    fn a_nested_row_steps_past_its_parents_chevron_at_every_scale() {
+        for (scale, step) in [(0.8, 11.6), (1., 14.), (2., 26.)] {
+            let settings = Settings {
+                ui_font_scale: scale,
+                ..Settings::default()
+            };
+            let chevron = IconSize::XSmall.pixels(&settings);
+            assert!((indent_step(&settings) - px(step)).abs() < px(0.001));
+            assert_eq!(indent_step(&settings) - chevron, px(2.));
+        }
     }
 }

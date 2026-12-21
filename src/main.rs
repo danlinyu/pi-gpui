@@ -54,7 +54,7 @@ use futures::StreamExt;
 
 use gpui::{
     App, Application, Bounds, Focusable, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType,
-    TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
+    TitlebarOptions, WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 
 use crate::hub::HubView;
@@ -133,6 +133,10 @@ fn main() {
     app.run(move |cx: &mut App| {
         settings::init(cx);
         drafts::init(cx);
+        // gpui's built-in prompt overlay clips long text instead of wrapping
+        // it; macOS and Windows keep their native prompts.
+        #[cfg(target_os = "linux")]
+        ui::prompt::install(cx);
         text_input::bind_keys(cx);
         chat::bind_keys(cx);
         file_tree::bind_keys(cx);
@@ -178,7 +182,9 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 title: Some("Pi GPUI".into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(12.), px(11.))),
+                traffic_light_position: Some(hub::traffic_light_position(settings::Settings::get(
+                    cx,
+                ))),
             }),
             // Linux: draw the frame ourselves where the compositor allows it
             // (window_frame.rs); app_id matches the .desktop file for the icon.

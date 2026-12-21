@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::diff::FileStatus;
+use crate::settings::Settings;
 use crate::ui::prelude::*;
 
 actions!(
@@ -29,7 +30,6 @@ actions!(
 
 const KEY_CONTEXT: &str = "FileTree";
 const ROW_HEIGHT: f32 = 24.;
-const INDENT: f32 = 14.;
 /// Not worth showing: git's own data and Finder's folder metadata.
 const SKIPPED_NAMES: [&str; 2] = [".git", ".DS_Store"];
 
@@ -416,7 +416,8 @@ impl FilesPanel {
                     .color(Color::Muted)
                     .into_any_element()
                 } else {
-                    div().w(px(12.)).into_any_element()
+                    // The room of a folder's chevron, so names line up.
+                    div().w(ui_px(12., cx)).into_any_element()
                 };
                 let (additions, deletions) = if entry.is_dir {
                     (0, 0)
@@ -431,8 +432,8 @@ impl FilesPanel {
                 Some(
                     h_flex()
                         .id(("file-row", index))
-                        .h(px(ROW_HEIGHT))
-                        .pl(px(8. + row.depth as f32 * INDENT))
+                        .h(ui_px(ROW_HEIGHT, cx))
+                        .pl(px(8.) + indent_step(Settings::get(cx)) * row.depth as f32)
                         .pr(px(8.))
                         .gap(px(4.))
                         .rounded(px(4.))
@@ -490,7 +491,7 @@ impl FilesPanel {
         let item = |id: &'static str, icon: IconName, label: String| {
             h_flex()
                 .id(id)
-                .h(px(28.))
+                .h(ui_px(28., cx))
                 .px(px(8.))
                 .gap(px(8.))
                 .rounded(px(5.))
@@ -548,7 +549,7 @@ impl FilesPanel {
         )
         .on_click(cx.listener(move |this, _, _, cx| {
             this.menu = None;
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(relative.clone()));
+            crate::platform::write_clipboard(cx, relative.clone());
             cx.notify();
         }));
         deferred(
@@ -635,7 +636,7 @@ impl Render for FilesPanel {
                 .unwrap_or_else(|| workspace.display().to_string());
             h_flex()
                 .flex_none()
-                .h(px(30.))
+                .h(ui_px(30., cx))
                 .pl(px(12.))
                 .pr(px(6.))
                 .gap(px(6.))

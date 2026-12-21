@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use gpui::{App, Global, Hsla, SharedString, Task};
+use gpui::{App, Global, Hsla, Pixels, SharedString, Task, px};
 use serde_json::Value;
 
 use crate::pi::Launch;
@@ -27,6 +27,12 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// The range of the text sizes, in pixels.
 pub const MIN_FONT_SIZE: f32 = 8.;
 pub const MAX_FONT_SIZE: f32 = 32.;
+/// The range of `ui_font_scale`. The interface was looked at from end to end
+/// at both bounds; widths do not scale (see `ui::scale`), so look at it again
+/// before raising the maximum.
+pub const MIN_UI_SCALE: f32 = 0.8;
+pub const MAX_UI_SCALE: f32 = 2.0;
+
 /// `content_max_width` when it is not set.
 pub const DEFAULT_CONTENT_WIDTH: f32 = 820.;
 /// The value of `content_max_width` that removes the limit.
@@ -78,13 +84,22 @@ const DEFAULT_FILE: &str = r#"// Pi GPUI settings.
   // theme), "blue", "green", "amber", "purple", "red", or any `#rrggbb` color.
   "mention_color": "accent",
 
+  // Where files opened from the Files panel open: "tabs" in the main tab bar
+  // or "pane" in a pane of their own next to the main area.
+  "file_tabs": "tabs",
+
   // Widest the messages and the message field get, in pixels, or "full" to
   // use the whole width of the window.
   "content_max_width": 820,
 
-  // Font and size of code blocks, tool output and inline code. JetBrains
-  // Mono NL comes with the app; another font that is not installed falls
-  // back to Menlo.
+  // Size of the interface, from 0.8 to 2: 1.2 makes its text, icons and
+  // rows a fifth bigger. Messages and code keep their own sizes
+  // ("agent_font_size", "buffer_font_size").
+  // "ui_font_scale": 1,
+
+  // Font of code blocks, tool output and inline code, and text size of
+  // code blocks and open files. JetBrains Mono NL comes with the app;
+  // another font that is not installed falls back to Menlo.
   "buffer_font_family": "JetBrains Mono NL",
   "buffer_font_size": 12,
 
@@ -109,8 +124,13 @@ pub struct Settings {
     pub content_max_width: Option<f32>,
     pub buffer_font_family: SharedString,
     pub buffer_font_size: f32,
+    /// Multiplier of the interface: its text, icons and the rows and
+    /// controls that hold them. Message and code text keep the sizes of
+    /// `agent_font_size` and `buffer_font_size`. Applied by [`Self::ui_px`].
+    pub ui_font_scale: f32,
     pub scrollbar: ScrollbarShow,
     pub mention_color: MentionColor,
+    pub file_tabs: FileTabsPlacement,
     /// Show desktop notifications when a run finishes or asks a question while unfocused.
     pub notify_on_complete: bool,
     /// Check for upstream releases automatically in the background.
@@ -134,8 +154,10 @@ impl Default for Settings {
             content_max_width: Some(DEFAULT_CONTENT_WIDTH),
             buffer_font_family: DEFAULT_BUFFER_FONT.into(),
             buffer_font_size: 12.,
+            ui_font_scale: 1.,
             scrollbar: ScrollbarShow::System,
             mention_color: MentionColor::Accent,
+            file_tabs: FileTabsPlacement::Tabs,
             notify_on_complete: true,
             auto_update: false,
             plugin_values: serde_json::Map::new(),
@@ -192,6 +214,10 @@ impl Settings {
             },
             buffer_font_family: text("buffer_font_family", defaults.buffer_font_family),
             buffer_font_size: size("buffer_font_size", defaults.buffer_font_size),
+            ui_font_scale: value["ui_font_scale"]
+                .as_f64()
+                .map(|scale| (scale as f32).clamp(MIN_UI_SCALE, MAX_UI_SCALE))
+                .unwrap_or(defaults.ui_font_scale),
             scrollbar: value["scrollbar"]
                 .as_str()
                 .and_then(ScrollbarShow::from_setting)
@@ -200,6 +226,10 @@ impl Settings {
                 .as_str()
                 .and_then(MentionColor::from_setting)
                 .unwrap_or(defaults.mention_color),
+            file_tabs: value["file_tabs"]
+                .as_str()
+                .and_then(FileTabsPlacement::from_setting)
+                .unwrap_or(defaults.file_tabs),
             notify_on_complete: value["notify_on_complete"]
                 .as_bool()
                 .unwrap_or(defaults.notify_on_complete),
@@ -231,13 +261,51 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    /// Line height for transcript text.
+    /// Line height for transcript text. Like `agent_font_size`, not scaled
+    /// by `ui_font_scale`.
     pub fn agent_line_height(&self) -> f32 {
         (self.agent_font_size * 1.5).round()
     }
 
+    /// Line height for code. Like `buffer_font_size`, not scaled by
+    /// `ui_font_scale`.
     pub fn buffer_line_height(&self) -> f32 {
         (self.buffer_font_size * 1.618).round()
+    }
+
+    /// An interface size, written for scale 1, at `ui_font_scale`. The only
+    /// place the scale is multiplied in; `ui::scale` says what goes through
+    /// it. Render code calls it as `ui_px(value, cx)`.
+    pub fn ui_px(&self, value: f32) -> Pixels {
+        px(value * self.ui_font_scale)
+    }
+}
+
+/// The scale one step of the Settings page's stepper away from `current`:
+/// the next tenth above or below it, within the range. A scale typed into
+/// the file between two tenths, like 1.25, goes to 1.3 or 1.2. In `f64`, so
+/// that the file gets `1.1` and not the digits of an `f32`.
+pub fn step_ui_scale(current: f32, up: bool) -> f64 {
+    // An `f32` tenth is a hair off the real one: 1.1 is stored as 1.10000002.
+    const SLACK: f64 = 1e-4;
+    let tenths = f64::from(current) * 10.;
+    let next = if up {
+        (tenths + SLACK).floor() + 1.
+    } else {
+        (tenths - SLACK).ceil() - 1.
+    };
+    let (min, max) = (f64::from(MIN_UI_SCALE) * 10., f64::from(MAX_UI_SCALE) * 10.);
+    next.clamp(min.round(), max.round()) / 10.
+}
+
+/// How the Settings page shows a scale: `1.2×`, or `1.25×` for one typed
+/// into the file between two tenths.
+pub fn ui_scale_label(scale: f32) -> String {
+    let hundredths = (f64::from(scale) * 100.).round() as i64;
+    if hundredths % 10 == 0 {
+        format!("{:.1}\u{d7}", hundredths as f64 / 100.)
+    } else {
+        format!("{:.2}\u{d7}", hundredths as f64 / 100.)
     }
 }
 
@@ -592,6 +660,39 @@ impl MentionColor {
             }
             Self::Red => theme.colors.error,
             Self::Custom(color) => color,
+        }
+    }
+}
+
+/// Where files opened from the Files panel go (`"file_tabs"` in settings.json).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileTabsPlacement {
+    /// In the main tab bar, next to the sessions.
+    Tabs,
+    /// In a pane of their own, to the right of the main area.
+    Pane,
+}
+
+impl FileTabsPlacement {
+    pub const OPTIONS: [Self; 2] = [Self::Tabs, Self::Pane];
+
+    pub fn from_setting(text: &str) -> Option<Self> {
+        Self::OPTIONS
+            .into_iter()
+            .find(|option| option.setting().eq_ignore_ascii_case(text.trim()))
+    }
+
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Tabs => "tabs",
+            Self::Pane => "pane",
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Tabs => t!("settings-file-tabs-tabs"),
+            Self::Pane => t!("settings-file-tabs-pane"),
         }
     }
 }
@@ -1020,6 +1121,110 @@ mod tests {
         assert_eq!(settings.agent_font_size, 16.);
         assert_eq!(settings.buffer_font_size, 12.);
         assert!(parse("{ broken").is_err());
+    }
+
+    #[test]
+    fn interface_sizes_follow_the_scale_and_text_sizes_do_not() {
+        let at = |scale: f32| Settings {
+            ui_font_scale: scale,
+            ..Settings::default()
+        };
+        assert_eq!(at(1.).ui_px(28.), px(28.));
+        assert_eq!(at(2.).ui_px(28.), px(56.));
+        assert_eq!(at(0.8).ui_px(20.), px(16.));
+        // The message and code sizes have their own steppers.
+        assert_eq!(at(2.).agent_font_size, at(1.).agent_font_size);
+        assert_eq!(at(2.).agent_line_height(), at(1.).agent_line_height());
+        assert_eq!(at(2.).buffer_font_size, at(1.).buffer_font_size);
+        assert_eq!(at(2.).buffer_line_height(), at(1.).buffer_line_height());
+    }
+
+    #[test]
+    fn the_scale_stepper_moves_by_clean_tenths() {
+        // What `ui_font_scale` holds after the file says `text`.
+        let read = |text: &str| {
+            parse(&format!(r#"{{ "ui_font_scale": {text} }}"#))
+                .unwrap()
+                .ui_font_scale
+        };
+        // What the stepper writes into the file.
+        let written = |scale: f32, up: bool| json!(step_ui_scale(scale, up)).to_string();
+
+        // Every step up from the bottom and back down, each read back from
+        // the file as the app does.
+        let mut scale = read("0.8");
+        for tenths in 9..=20 {
+            let text = written(scale, true);
+            assert_eq!(text, format!("{}.{}", tenths / 10, tenths % 10));
+            scale = read(&text);
+        }
+        for tenths in (8..=19).rev() {
+            let text = written(scale, false);
+            assert_eq!(text, format!("{}.{}", tenths / 10, tenths % 10));
+            scale = read(&text);
+        }
+        // The ends of the range stay where they are.
+        assert_eq!(written(read("2"), true), "2.0");
+        assert_eq!(written(read("0.8"), false), "0.8");
+        // A scale typed between two tenths goes to the nearest one each way.
+        assert_eq!(written(read("1.25"), true), "1.3");
+        assert_eq!(written(read("1.25"), false), "1.2");
+        assert_eq!(written(read("1.04"), false), "1.0");
+    }
+
+    #[test]
+    fn the_scale_is_shown_as_typed() {
+        assert_eq!(ui_scale_label(1.), "1.0\u{d7}");
+        assert_eq!(ui_scale_label(1.1), "1.1\u{d7}");
+        assert_eq!(ui_scale_label(1.25), "1.25\u{d7}");
+        assert_eq!(ui_scale_label(2.), "2.0\u{d7}");
+    }
+
+    #[test]
+    fn ui_font_scale_is_read_and_clamped() {
+        assert_eq!(
+            parse(r#"{ "ui_font_scale": 1.4 }"#).unwrap().ui_font_scale,
+            1.4
+        );
+        assert_eq!(
+            parse(r#"{ "ui_font_scale": 9 }"#).unwrap().ui_font_scale,
+            MAX_UI_SCALE
+        );
+        assert_eq!(
+            parse(r#"{ "ui_font_scale": 0 }"#).unwrap().ui_font_scale,
+            MIN_UI_SCALE
+        );
+        assert_eq!(parse("{}").unwrap().ui_font_scale, 1.);
+    }
+
+    #[test]
+    fn file_tabs_setting_is_tabs_or_pane() {
+        let placement = |text: &str| parse(text).unwrap().file_tabs;
+        assert_eq!(placement("{}"), FileTabsPlacement::Tabs);
+        assert_eq!(
+            placement(r#"{ "file_tabs": "tabs" }"#),
+            FileTabsPlacement::Tabs
+        );
+        assert_eq!(
+            placement(r#"{ "file_tabs": "pane" }"#),
+            FileTabsPlacement::Pane
+        );
+        assert_eq!(
+            placement(r#"{ "file_tabs": " Pane " }"#),
+            FileTabsPlacement::Pane
+        );
+        assert_eq!(
+            placement(r#"{ "file_tabs": "split" }"#),
+            FileTabsPlacement::Tabs
+        );
+        assert_eq!(placement(r#"{ "file_tabs": 3 }"#), FileTabsPlacement::Tabs);
+
+        let updated = set_top_level_value(
+            DEFAULT_FILE,
+            "file_tabs",
+            &json!(FileTabsPlacement::Pane.setting()),
+        );
+        assert_eq!(parse(&updated).unwrap().file_tabs, FileTabsPlacement::Pane);
     }
 
     #[test]

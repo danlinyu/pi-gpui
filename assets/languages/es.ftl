@@ -572,6 +572,26 @@ file-image-failed = No se pudo mostrar la imagen: { $error }
 file-image-too-large = Esta imagen es demasiado grande para mostrarla aquí.
 file-preview = Vista previa
 file-source = Código
+file-wrap = Ajuste
+file-wrap-hint-on = Las líneas largas se ajustan
+file-wrap-hint-off = Las líneas largas se desplazan horizontalmente
+# { $count } is a number that picks the form; { $shown } is { $count }
+# written for reading: "1,204".
+file-status-lines = { $count ->
+    [one] { $shown } línea
+   *[other] { $shown } líneas
+}
+file-status-chars = { $count ->
+    [one] { $shown } carácter
+   *[other] { $shown } caracteres
+}
+file-status-eol-mixed = finales de línea mixtos
+# The size of the file in the footer of a file tab. { $size } is the number
+# in that unit: "512", "1.5".
+file-status-bytes = { $size } B
+file-status-kilobytes = { $size } KB
+file-status-megabytes = { $size } MB
+file-status-gigabytes = { $size } GB
 
 ## Settings
 
@@ -632,15 +652,21 @@ settings-mention-color-green = Verde
 settings-mention-color-amber = Ámbar
 settings-mention-color-purple = Púrpura
 settings-mention-color-red = Rojo
+settings-file-tabs = Pestañas de archivos
+settings-file-tabs-about = Dónde se abren los archivos del panel Archivos.
+settings-file-tabs-tabs = Pestañas
+settings-file-tabs-pane = Panel lateral
 settings-fonts = Tipos de letra
 settings-interface-font = Letra de la interfaz
 settings-interface-font-about = Familia tipográfica de toda la interfaz. ".SystemUIFont" es la del sistema.
+settings-interface-size = Tamaño de la interfaz
+settings-interface-size-about = Agranda o reduce la interfaz: su texto, iconos, filas y botones. Los mensajes y el código conservan sus propios tamaños.
 settings-message-size = Tamaño de los mensajes
 settings-message-size-about = Tamaño del texto de tus mensajes y de las respuestas del agente.
 settings-code-font = Letra del código
 settings-code-font-about = Familia tipográfica de los bloques de código, la salida de las herramientas y el código en línea.
 settings-code-size = Tamaño del código
-settings-code-size-about = Tamaño del texto de los bloques de código y la salida de las herramientas.
+settings-code-size-about = Tamaño del texto de los bloques de código en los mensajes y de los archivos abiertos.
 
 ## Settings: logging pi in to a model provider
 

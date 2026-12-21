@@ -26,7 +26,7 @@ fn field_key(setup: &str, field: &str) -> String {
 pub(super) fn setup_tag(name: SharedString, cx: &App) -> gpui::Div {
     div()
         .flex_none()
-        .h(px(16.))
+        .h(ui_px(16., cx))
         .px(px(5.))
         .flex()
         .items_center()
@@ -123,15 +123,15 @@ impl HubView {
             let project = menu.project.clone();
             h_flex()
                 .id(("project-setup", index))
-                .h(px(28.))
+                .h(ui_px(28., cx))
                 .px(px(8.))
                 .gap(px(8.))
                 .rounded(px(5.))
                 .cursor_pointer()
                 .hover(|style| style.bg(colors.element_hover))
                 .child(
-                    // Keeps the names in one column.
-                    div().w(px(12.)).when(selected, |this| {
+                    // Keeps the names in one column: as wide as the check mark.
+                    div().w(ui_px(12., cx)).when(selected, |this| {
                         this.child(Icon::new(IconName::Check).size(IconSize::XSmall))
                     }),
                 )
@@ -165,7 +165,7 @@ impl HubView {
                     .child(
                         h_flex()
                             .id("project-new-worktree")
-                            .h(px(28.))
+                            .h(ui_px(28., cx))
                             .px(px(8.))
                             .gap(px(8.))
                             .rounded(px(5.))
@@ -198,7 +198,7 @@ impl HubView {
                     .child(
                         h_flex()
                             .id("project-setups-manage")
-                            .h(px(28.))
+                            .h(ui_px(28., cx))
                             .px(px(8.))
                             .gap(px(8.))
                             .rounded(px(5.))
@@ -555,7 +555,7 @@ impl HubView {
                             let selected = key == self.providers_setup;
                             div()
                                 .id(("providers-setup", index))
-                                .h(px(24.))
+                                .h(ui_px(24., cx))
                                 .px(px(10.))
                                 .flex()
                                 .items_center()

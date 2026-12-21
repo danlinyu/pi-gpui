@@ -11,19 +11,22 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, ScrollHandle, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollHandle,
+    SharedString, Style, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
 use crate::attachments::{self, Attachment, AttachmentKind};
-use crate::ui::ActiveTheme as _;
+use crate::ui::{ActiveTheme as _, ui_px};
 
 pub const KEY_CONTEXT: &str = "TextInput";
+/// Height of a line of the field at interface scale 1.
 const LINE_HEIGHT: f32 = 22.;
+/// Room the height limit leaves for the padding above and below the lines.
+const MAX_HEIGHT_PADDING: f32 = 18.;
 const MAX_VISIBLE_LINES: f32 = 10.;
 /// A masked field wraps its dots up to this many rows, then scrolls.
 const MAX_MASKED_LINES: f32 = 3.;
@@ -35,6 +38,13 @@ const UNDO_COALESCE: Duration = Duration::from_millis(1000);
 /// Window after an IME composition ends during which a trailing Enter/Esc
 /// from the OS or IME must not submit a message or abort a run.
 const IME_COMMIT_GUARD: Duration = Duration::from_millis(80);
+/// Only Windows gets `IME_COMMIT_GUARD`: gpui 0.2.2 there maps a key the IME
+/// already used (`VK_PROCESSKEY`) back to the real key, so the Enter that
+/// picked a candidate can arrive after the commit. On macOS and Linux the IME
+/// gets every key while text is marked, and Korean-style IMEs commit the last
+/// syllable and pass Enter on in the same keystroke, so that Enter must still
+/// send.
+const GUARD_AFTER_IME_COMMIT: bool = cfg!(windows);
 
 actions!(
     text_input,
@@ -324,11 +334,14 @@ pub struct TextInput {
     /// Up and Down go to the parent even in a multi-line field (e.g. while a
     /// completion menu is open).
     vertical_passthrough: bool,
+    /// Up on the first row and Down on the last row go to the parent (prompt
+    /// history) instead of jumping to the start or end of the text.
+    edge_passthrough: bool,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     /// When the last active IME composition committed or cleared, to swallow a
-    /// trailing Enter/Esc that some IMEs emit right after committing.
+    /// trailing Enter/Esc that some Windows IMEs emit right after committing.
     ime_committed_at: Option<Instant>,
     last_layout: Option<TextLayout>,
     last_bounds: Option<Bounds<Pixels>>,
@@ -346,7 +359,7 @@ pub struct TextInput {
     plugin_insertion: Option<Range<usize>>,
     /// Pasting files and images inserts them as chips (message composer only).
     attachments_enabled: bool,
-    /// Highlight `@` file mentions in the composer with the user's chosen color.
+    /// Highlight `@` file mentions in the composer, like chips.
     mentions_enabled: bool,
     /// Accepted `@file` tokens (`@path` or `@"path with spaces"`): treated as
     /// single units by cursor movement and deletion while keeping plain text
@@ -372,6 +385,7 @@ impl TextInput {
             single_line: false,
             masked: false,
             vertical_passthrough: false,
+            edge_passthrough: false,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -403,7 +417,7 @@ impl TextInput {
         self
     }
 
-    /// Highlights `@` file mentions in the field using the configured color.
+    /// Highlights `@` file mentions in the field in the accent color, like chips.
     pub fn with_mentions(mut self) -> Self {
         self.mentions_enabled = true;
         self
@@ -642,6 +656,10 @@ impl TextInput {
         self.vertical_passthrough = passthrough;
     }
 
+    pub fn set_edge_passthrough(&mut self, passthrough: bool) {
+        self.edge_passthrough = passthrough;
+    }
+
     pub fn text(&self) -> SharedString {
         self.content.clone()
     }
@@ -653,8 +671,9 @@ impl TextInput {
             .then_some(self.selected_range.start)
     }
 
-    /// True while an IME composition is active or has just committed within
-    /// `IME_COMMIT_GUARD`, so Enter/Esc from the IME never submits or aborts.
+    /// True while an IME composition is active or, on Windows, has just
+    /// committed within `IME_COMMIT_GUARD`, so Enter/Esc meant for the IME never
+    /// submits or aborts.
     pub fn is_ime_composing_or_just_committed(&self) -> bool {
         ime_guards_submit(
             self.marked_range.is_some(),
@@ -677,9 +696,15 @@ impl TextInput {
         self.content = self.normalize(text.into().as_ref()).into();
         let end = self.content.len();
         self.select_range(end..end, false);
+        // A column kept from the old text means nothing in the new one.
+        self.goal_x = None;
         self.marked_range = None;
         self.plugin_insertion = None;
         cx.notify();
+    }
+
+    pub fn move_cursor_to_start(&mut self, cx: &mut Context<Self>) {
+        self.move_to(0, cx);
     }
 
     /// Clears the field. Undoable, so a message sent by mistake can be recovered.
@@ -1021,6 +1046,7 @@ impl TextInput {
                 self.move_to(target, cx);
                 self.goal_x = goal_x;
             }
+            None if self.edge_passthrough => cx.propagate(),
             None => self.move_to(0, cx),
         }
     }
@@ -1037,6 +1063,7 @@ impl TextInput {
                 self.move_to(target, cx);
                 self.goal_x = goal_x;
             }
+            None if self.edge_passthrough => cx.propagate(),
             None => self.move_to(self.content.len(), cx),
         }
     }
@@ -1208,17 +1235,19 @@ impl TextInput {
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() && !self.masked {
-            cx.write_to_clipboard(ClipboardItem::new_string(
+            crate::platform::write_clipboard(
+                cx,
                 self.content[self.selected_range.clone()].to_string(),
-            ));
+            );
         }
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() && !self.masked {
-            cx.write_to_clipboard(ClipboardItem::new_string(
+            crate::platform::write_clipboard(
+                cx,
                 self.content[self.selected_range.clone()].to_string(),
-            ));
+            );
             self.delete_range(self.selected_range.clone(), cx);
         }
     }
@@ -1509,7 +1538,7 @@ impl TextElement {
             styled.sort_by_key(|(range, _)| range.start);
             let mut runs = Vec::new();
             let mut position = 0;
-            for (range, span_color) in styled {
+            for (range, run_color) in styled {
                 if range.start > position {
                     runs.push(TextRun {
                         len: range.start - position,
@@ -1518,7 +1547,7 @@ impl TextElement {
                 }
                 runs.push(TextRun {
                     len: range.len(),
-                    color: span_color,
+                    color: run_color,
                     ..run.clone()
                 });
                 position = range.end;
@@ -1845,7 +1874,7 @@ impl TextInput {
             AttachmentKind::File => div()
                 .px(px(10.))
                 .py(px(6.))
-                .text_size(px(12.))
+                .text_size(ui_px(12., cx))
                 .text_color(colors.text_muted)
                 .child(
                     std::fs::read_link(&attachment.path)
@@ -1878,8 +1907,22 @@ impl TextInput {
     }
 }
 
+/// Padding above and below the lines: single-line fields sit inside other
+/// controls and are compact.
+fn padding_y(single_line: bool) -> f32 {
+    if single_line { 3. } else { 9. }
+}
+
+/// The tallest the field gets before it scrolls: `lines` lines and the
+/// padding around them. From the line height the field is drawn with, so the
+/// limit grows with the interface scale and never cuts a line off.
+fn max_height(lines: f32, line_height: Pixels) -> Pixels {
+    line_height * lines + px(MAX_HEIGHT_PADDING)
+}
+
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let line_height = ui_px(LINE_HEIGHT, cx);
         let max_lines = if self.single_line && self.masked {
             MAX_MASKED_LINES
         } else if self.single_line {
@@ -1928,8 +1971,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_to_document_end))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(|this, _: &crate::chat::Submit, _, cx| {
-                // Swallow Enter while an IME candidate window is active or just
-                // committed so no parent (chat, rename, search, forms) submits early.
+                // Swallow Enter that belongs to the IME so no parent (chat,
+                // rename, search, forms) submits early.
                 if !this.is_ime_composing_or_just_committed() {
                     cx.propagate();
                 }
@@ -1946,18 +1989,17 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .text_size(px(if self.single_line { 13. } else { 15. }))
-            .line_height(px(LINE_HEIGHT))
+            .text_size(ui_px(if self.single_line { 13. } else { 15. }, cx))
+            .line_height(line_height)
             .child(
                 div()
                     .id("text-input-scroll")
                     .w_full()
-                    .max_h(px(LINE_HEIGHT * max_lines + 18.))
+                    .max_h(max_height(max_lines, line_height))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
-                    // Single-line fields sit inside other controls: compact.
                     .px(px(if self.single_line { 8. } else { 12. }))
-                    .py(px(if self.single_line { 3. } else { 9. }))
+                    .py(px(padding_y(self.single_line)))
                     .child(TextElement { input: cx.entity() }),
             )
     }
@@ -2014,7 +2056,8 @@ fn range_from_utf16_in(text: &str, range_utf16: &Range<usize>) -> Range<usize> {
 
 fn ime_guards_submit(has_marked: bool, committed_at: Option<Instant>, now: Instant) -> bool {
     has_marked
-        || committed_at.is_some_and(|at| now.saturating_duration_since(at) < IME_COMMIT_GUARD)
+        || (GUARD_AFTER_IME_COMMIT
+            && committed_at.is_some_and(|at| now.saturating_duration_since(at) < IME_COMMIT_GUARD))
 }
 
 fn previous_word_start(text: &str, offset: usize) -> usize {
@@ -2051,6 +2094,33 @@ mod tests {
     use super::*;
 
     const TEXT: &str = "fix the größe bug,  now\nsecond line";
+
+    /// With a limit that ignores the scale, a single-line field cuts its
+    /// text from about 1.5 and the composer shows half its lines at 2.
+    #[test]
+    fn the_height_limit_holds_its_lines_at_every_scale() {
+        use crate::settings::{MAX_UI_SCALE, MIN_UI_SCALE, Settings};
+        for scale in [MIN_UI_SCALE, 1., 1.2, MAX_UI_SCALE] {
+            let settings = Settings {
+                ui_font_scale: scale,
+                ..Settings::default()
+            };
+            let line_height = settings.ui_px(LINE_HEIGHT);
+            for (single_line, lines) in [
+                (true, 1.),
+                (true, MAX_MASKED_LINES),
+                (false, MAX_VISIBLE_LINES),
+            ] {
+                let content = line_height * lines + px(2. * padding_y(single_line));
+                assert!(
+                    max_height(lines, line_height) >= content,
+                    "{lines} lines at {scale}: {content:?} of text and padding"
+                );
+            }
+        }
+        // As before the scale existed.
+        assert_eq!(max_height(10., px(LINE_HEIGHT)), px(238.));
+    }
 
     #[test]
     fn word_navigation_skips_punctuation_and_spaces() {
@@ -2124,12 +2194,17 @@ mod tests {
 
         let now = Instant::now();
         assert!(ime_guards_submit(true, None, now));
-        assert!(ime_guards_submit(false, Some(now), now));
-        assert!(ime_guards_submit(
-            false,
-            Some(now),
-            now + Duration::from_millis(30)
-        ));
+        assert!(ime_guards_submit(true, Some(now), now + IME_COMMIT_GUARD));
+        // Right after a commit only Windows holds Enter back: a Korean IME's
+        // Enter that commits the last syllable must still send elsewhere.
+        assert_eq!(
+            ime_guards_submit(false, Some(now), now),
+            GUARD_AFTER_IME_COMMIT
+        );
+        assert_eq!(
+            ime_guards_submit(false, Some(now), now + Duration::from_millis(30)),
+            GUARD_AFTER_IME_COMMIT
+        );
         assert!(!ime_guards_submit(false, Some(now), now + IME_COMMIT_GUARD));
         assert!(!ime_guards_submit(false, None, now));
     }

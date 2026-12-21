@@ -572,6 +572,26 @@ file-image-failed = Não foi possível exibir a imagem: { $error }
 file-image-too-large = Esta imagem é grande demais para ser exibida aqui.
 file-preview = Pré-visualização
 file-source = Fonte
+file-wrap = Quebra
+file-wrap-hint-on = Linhas longas quebram
+file-wrap-hint-off = Linhas longas rolam lateralmente
+# { $count } is a number that picks the form; { $shown } is { $count }
+# written for reading: "1,204".
+file-status-lines = { $count ->
+    [one] { $shown } linha
+   *[other] { $shown } linhas
+}
+file-status-chars = { $count ->
+    [one] { $shown } caractere
+   *[other] { $shown } caracteres
+}
+file-status-eol-mixed = fins de linha mistos
+# The size of the file in the footer of a file tab. { $size } is the number
+# in that unit: "512", "1.5".
+file-status-bytes = { $size } B
+file-status-kilobytes = { $size } KB
+file-status-megabytes = { $size } MB
+file-status-gigabytes = { $size } GB
 
 ## Settings
 
@@ -632,15 +652,21 @@ settings-mention-color-green = Verde
 settings-mention-color-amber = Âmbar
 settings-mention-color-purple = Roxo
 settings-mention-color-red = Vermelho
+settings-file-tabs = Abas de arquivos
+settings-file-tabs-about = Onde abrem os arquivos do painel Arquivos.
+settings-file-tabs-tabs = Abas
+settings-file-tabs-pane = Painel lateral
 settings-fonts = Fontes
 settings-interface-font = Fonte da interface
 settings-interface-font-about = Família de fonte de toda a interface. ".SystemUIFont" é a do sistema.
+settings-interface-size = Tamanho da interface
+settings-interface-size-about = Aumenta ou diminui a interface: texto, ícones, linhas e botões. As mensagens e o código mantêm seus próprios tamanhos.
 settings-message-size = Tamanho das mensagens
 settings-message-size-about = Tamanho do texto das suas mensagens e das respostas do agente.
 settings-code-font = Fonte do código
 settings-code-font-about = Família de fonte dos blocos de código, da saída das ferramentas e do código em linha.
 settings-code-size = Tamanho do código
-settings-code-size-about = Tamanho do texto dos blocos de código e da saída das ferramentas.
+settings-code-size-about = Tamanho do texto dos blocos de código nas mensagens e dos arquivos abertos.
 
 ## Settings: logging pi in to a model provider
 

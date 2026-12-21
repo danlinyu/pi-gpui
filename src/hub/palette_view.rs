@@ -79,13 +79,16 @@ impl HubView {
 
         let files_task = match workspace.clone() {
             Some(workspace_dir) => {
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let guard = mention::CancelOnDrop(cancel.clone());
                 let load = cx.background_spawn(async move {
-                    mention::list_workspace_files(&workspace_dir)
+                    mention::list_workspace_files(&workspace_dir, &cancel)
                         .into_iter()
                         .filter(|entry| !entry.is_dir)
                         .collect::<Vec<_>>()
                 });
                 cx.spawn(async move |this, cx| {
+                    let _guard = guard;
                     let entries = load.await;
                     this.update(cx, |this, cx| {
                         if let Some(palette) = &mut this.palette {
@@ -590,7 +593,7 @@ impl HubView {
                 let action = entry.action.clone();
                 h_flex()
                     .id(ElementId::Name(format!("palette-row:{index}").into()))
-                    .h(px(32.))
+                    .h(ui_px(32., cx))
                     .px(px(10.))
                     .gap(px(8.))
                     .rounded(px(6.))

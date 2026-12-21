@@ -354,7 +354,8 @@ impl ChatView {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(14.))
+                // Holds a scaled check mark, beside a scaled label.
+                .size(ui_px(14., cx))
                 .border_1()
                 .border_color(if checked {
                     colors.icon_accent
@@ -371,7 +372,12 @@ impl ChatView {
                 })
             } else {
                 marker.rounded_full().when(checked, |this| {
-                    this.child(div().size(px(6.)).rounded_full().bg(colors.icon_accent))
+                    this.child(
+                        div()
+                            .size(ui_px(6., cx))
+                            .rounded_full()
+                            .bg(colors.icon_accent),
+                    )
                 })
             }
         };

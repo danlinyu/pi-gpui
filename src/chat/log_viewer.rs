@@ -18,6 +18,9 @@ pub(super) struct LogViewer {
     source: Option<Arc<str>>,
     /// The whole text shown, for copying.
     text: Arc<str>,
+    /// The text shown is a diff, so its lines get diff colors. Decided when
+    /// the text changes, not on every frame.
+    is_diff: bool,
     loading: bool,
     /// The file held more than the viewer reads.
     cut_bytes: u64,
@@ -25,6 +28,15 @@ pub(super) struct LogViewer {
     list: ListState,
     focus: FocusHandle,
     _load: Task<()>,
+}
+
+impl LogViewer {
+    /// The lines follow the interface scale, and the list keeps the heights
+    /// it measured, those of the lines out of view too: after a settings
+    /// change they are measured again, like the rows of the chat.
+    pub(super) fn remeasure(&self) {
+        self.list.reset(self.lines.len());
+    }
 }
 
 impl ChatView {
@@ -40,6 +52,7 @@ impl ChatView {
             lines: Vec::new(),
             source: None,
             text: Arc::from(""),
+            is_diff: false,
             loading: false,
             cut_bytes: 0,
             error: None,
@@ -70,7 +83,7 @@ impl ChatView {
         let Some(viewer) = &mut self.log_viewer else {
             return;
         };
-        let Some(Row::Tool { log, .. }) = self.rows.get(viewer.row) else {
+        let Some(Row::Tool { name, log, .. }) = self.rows.get(viewer.row) else {
             return;
         };
         if viewer.loading
@@ -101,6 +114,7 @@ impl ChatView {
             viewer.list.reset(lines.len());
         }
         viewer.lines = lines;
+        viewer.is_diff = crate::highlight::looks_like_diff(&log.text, name == "edit");
         viewer.text = log.text.clone();
         viewer.source = Some(log.text.clone());
     }
@@ -110,12 +124,13 @@ impl ChatView {
         let Some(viewer) = &mut self.log_viewer else {
             return;
         };
-        let Some(Row::Tool { log, .. }) = self.rows.get(viewer.row) else {
+        let Some(Row::Tool { name, log, .. }) = self.rows.get(viewer.row) else {
             return;
         };
         let Some(file) = log.file.clone() else {
             return;
         };
+        let is_edit = name == "edit";
         viewer.loading = true;
         let row = viewer.row;
         let read = cx.background_spawn(async move { read_tail(&file) });
@@ -134,6 +149,7 @@ impl ChatView {
                             .map(|line| SharedString::from(line.to_string()))
                             .collect();
                         viewer.list.reset(viewer.lines.len());
+                        viewer.is_diff = crate::highlight::looks_like_diff(&text, is_edit);
                         viewer.text = Arc::from(text);
                         viewer.source = None;
                         viewer.cut_bytes = cut_bytes;
@@ -223,7 +239,7 @@ impl ChatView {
             let font = crate::settings::Settings::get(cx)
                 .buffer_font_family
                 .clone();
-            let is_diff = crate::highlight::looks_like_diff(&log.text, name == "edit");
+            let is_diff = viewer.is_diff;
             let scrollbar = Scrollbar::new("log-scrollbar", viewer.list.clone());
             let lines = list(
                 viewer.list.clone(),
@@ -359,9 +375,10 @@ impl ChatView {
                                         .icon_size(IconSize::XSmall)
                                         .tooltip(Tooltip::text(t!("log-copy-the-log")))
                                         .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            crate::platform::write_clipboard(
+                                                cx,
                                                 copy_text.to_string(),
-                                            ))
+                                            )
                                         }),
                                 )
                                 .child(

@@ -49,7 +49,9 @@ impl HubView {
         if self.mission_control_open {
             self.settings_active = false;
             self.search_open = false;
-            self.active_file = None;
+            if self.file_tabs_placement == FileTabsPlacement::Tabs {
+                self.active_file = None;
+            }
         }
         cx.notify();
     }
@@ -142,8 +144,8 @@ impl HubView {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(20.))
-                            .line_height(px(28.))
+                            .text_size(ui_px(20., cx))
+                            .line_height(ui_px(28., cx))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t!("mission-title")),
                     )
@@ -379,7 +381,7 @@ impl HubView {
             .map(|(ix, (_, workspace, project_name, file, title, age))| {
                 h_flex()
                     .id(ElementId::Name(format!("mission-recent:{ix}").into()))
-                    .h(px(30.))
+                    .h(ui_px(30., cx))
                     .px(px(10.))
                     .gap(px(8.))
                     .rounded(px(6.))

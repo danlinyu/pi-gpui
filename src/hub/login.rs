@@ -466,7 +466,7 @@ impl HubView {
             let id = provider.id.clone();
             div()
                 .id(ElementId::Name(format!("login:{id}").into()))
-                .h(px(24.))
+                .h(ui_px(24., cx))
                 .px(px(9.))
                 .flex()
                 .items_center()
@@ -474,7 +474,7 @@ impl HubView {
                 .border_1()
                 .border_color(colors.border_variant)
                 .bg(colors.element_background)
-                .text_size(px(12.))
+                .text_size(ui_px(12., cx))
                 .text_color(colors.text)
                 .when(!busy, |this| {
                     this.cursor_pointer()

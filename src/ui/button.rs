@@ -6,6 +6,10 @@ use gpui::{
 use super::icon::{Icon, IconName, IconSize, Spinner};
 use super::label::{Label, LabelSize};
 use super::theme::{ActiveTheme as _, Color};
+use crate::settings::Settings;
+
+/// The size of a button's label, whatever the size of the button.
+const LABEL_SIZE: LabelSize = LabelSize::Small;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonStyle {
@@ -35,13 +39,20 @@ pub enum ButtonSize {
 }
 
 impl ButtonSize {
-    fn height(self) -> Pixels {
+    /// Height at scale 1.
+    fn base(self) -> f32 {
         match self {
-            ButtonSize::Large => px(32.),
-            ButtonSize::Medium => px(28.),
-            ButtonSize::Default => px(22.),
-            ButtonSize::Compact => px(18.),
+            ButtonSize::Large => 32.,
+            ButtonSize::Medium => 28.,
+            ButtonSize::Default => 22.,
+            ButtonSize::Compact => 18.,
         }
+    }
+
+    /// Height in pixels, and the width of a square button. A button holds a
+    /// label or an icon, so it follows `ui_font_scale` with them.
+    pub(crate) fn height(self, settings: &Settings) -> Pixels {
+        settings.ui_px(self.base())
     }
 }
 
@@ -146,7 +157,7 @@ impl ButtonLike {
     fn render(self, children: Vec<gpui::AnyElement>, cx: &App) -> impl IntoElement + use<> {
         let colors = self.style.colors(cx);
         let theme = &cx.theme().colors;
-        let height = self.size.height();
+        let height = self.size.height(Settings::get(cx));
         let interactive = !self.disabled && !self.loading;
         let background = if self.selected {
             theme.element_selected
@@ -242,7 +253,6 @@ pub struct Button {
     base: ButtonLike,
     label: SharedString,
     icon: Option<IconName>,
-    label_size: LabelSize,
 }
 
 impl Button {
@@ -251,7 +261,6 @@ impl Button {
             base: ButtonLike::new(id.into()),
             label: label.into(),
             icon: None,
-            label_size: LabelSize::Small,
         }
     }
 
@@ -289,7 +298,7 @@ impl RenderOnce for Button {
         }
         children.push(
             Label::new(self.label)
-                .size(self.label_size)
+                .size(LABEL_SIZE)
                 .color(color)
                 .into_any_element(),
         );
@@ -345,5 +354,48 @@ impl RenderOnce for IconButton {
                 .into_any_element()
         };
         self.base.render(vec![child], cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A button's height, its label and its icon all go through the scale:
+    /// with a fixed height the label outgrows the button from about 1.3.
+    #[test]
+    fn a_button_holds_its_label_and_icon_at_every_scale() {
+        for scale in [
+            crate::settings::MIN_UI_SCALE,
+            1.,
+            1.2,
+            crate::settings::MAX_UI_SCALE,
+        ] {
+            let settings = Settings {
+                ui_font_scale: scale,
+                ..Settings::default()
+            };
+            let (_, label_line) = LABEL_SIZE.scaled(&settings);
+            // The icon of a `Button`, and the default one of an `IconButton`.
+            let icons = [IconSize::XSmall, IconSize::Small];
+            for size in [
+                ButtonSize::Large,
+                ButtonSize::Medium,
+                ButtonSize::Default,
+                ButtonSize::Compact,
+            ] {
+                let height = size.height(&settings);
+                assert!(
+                    label_line <= height,
+                    "{size:?} at {scale}: a {label_line:?} label line in {height:?}"
+                );
+                for icon in icons {
+                    assert!(
+                        icon.pixels(&settings) <= height,
+                        "{size:?} at {scale}: a {icon:?} icon in {height:?}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -150,7 +150,7 @@ impl HubView {
             h_flex()
                 .id("titlebar-worktree-badge")
                 .flex_none()
-                .h(px(22.))
+                .h(ui_px(22., cx))
                 .px(px(7.))
                 .gap(px(4.))
                 .rounded(px(5.))
@@ -206,10 +206,10 @@ impl HubView {
         let colors = cx.theme().colors.clone();
         let info_merge = menu.info.clone();
         let info_remove = menu.info.clone();
-        let item = |id: &'static str, icon: IconName, label: String, color: Color| {
+        let item = |id: &'static str, icon: IconName, label: String, color: Color, cx: &App| {
             h_flex()
                 .id(id)
-                .h(px(28.))
+                .h(ui_px(28., cx))
                 .px(px(8.))
                 .gap(px(8.))
                 .rounded(px(5.))
@@ -224,6 +224,7 @@ impl HubView {
             IconName::Diff,
             t!("worktree-view-changes"),
             Color::Default,
+            cx,
         )
         .on_click(cx.listener(|this, _, _, cx| {
             this.worktree_menu = None;
@@ -235,6 +236,7 @@ impl HubView {
             IconName::Fork,
             t!("worktree-merge-back"),
             Color::Default,
+            cx,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
             this.worktree_menu = None;
@@ -246,6 +248,7 @@ impl HubView {
             IconName::Trash,
             t!("worktree-remove"),
             Color::Error,
+            cx,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
             this.worktree_menu = None;
