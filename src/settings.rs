@@ -54,6 +54,13 @@ const DEFAULT_FILE: &str = r#"// Pi GPUI settings.
   // "pt-BR", "ja", or that of a file in the languages folder.
   "language": "system",
 
+  // New versions of the app: "auto" downloads them in the background and
+  // offers to restart, "ask" shows that there is one and downloads it when
+  // you click, "off" does not look for them; Check for Updates still does,
+  // and then asks. pi and its extensions are only updated when you click.
+  // Off by default on custom workbench builds.
+  "auto_update": "off",
+
   // pi setups: a pi of its own for some projects, for example one agent
   // folder (accounts, settings, extensions) per Claude subscription. A
   // project that is in no setup runs on the default pi. Settings edits the
@@ -106,10 +113,6 @@ const DEFAULT_FILE: &str = r#"// Pi GPUI settings.
   // Show a desktop notification when an agent run finishes or needs input
   // while the window is not focused.
   "notify_on_complete": true,
-
-  // Check for and stage app updates automatically in the background. Off by
-  // default on custom workbench builds; manual "Check for Updates" still works.
-  "auto_update": false,
 }
 "#;
 
@@ -133,8 +136,7 @@ pub struct Settings {
     pub file_tabs: FileTabsPlacement,
     /// Show desktop notifications when a run finishes or asks a question while unfocused.
     pub notify_on_complete: bool,
-    /// Check for upstream releases automatically in the background.
-    pub auto_update: bool,
+    pub auto_update: AutoUpdate,
     /// Plugin settings: top-level `"<plugin id>.<key>"` values, checked
     /// against each plugin's declarations where they are used.
     pub plugin_values: serde_json::Map<String, Value>,
@@ -159,7 +161,7 @@ impl Default for Settings {
             mention_color: MentionColor::Accent,
             file_tabs: FileTabsPlacement::Tabs,
             notify_on_complete: true,
-            auto_update: false,
+            auto_update: AutoUpdate::Off,
             plugin_values: serde_json::Map::new(),
             pi_setups: Vec::new(),
             pi_setup_problems: Vec::new(),
@@ -233,9 +235,12 @@ impl Settings {
             notify_on_complete: value["notify_on_complete"]
                 .as_bool()
                 .unwrap_or(defaults.notify_on_complete),
-            auto_update: value["auto_update"]
-                .as_bool()
-                .unwrap_or(defaults.auto_update),
+            auto_update: match &value["auto_update"] {
+                Value::String(s) => AutoUpdate::from_setting(s).unwrap_or(defaults.auto_update),
+                Value::Bool(true) => AutoUpdate::Auto,
+                Value::Bool(false) => AutoUpdate::Off,
+                _ => defaults.auto_update,
+            },
             plugin_values: value
                 .as_object()
                 .into_iter()
@@ -693,6 +698,44 @@ impl FileTabsPlacement {
         match self {
             Self::Tabs => t!("settings-file-tabs-tabs"),
             Self::Pane => t!("settings-file-tabs-pane"),
+        }
+    }
+}
+
+/// What the app does about new versions of itself (`"auto_update"` in
+/// settings.json).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoUpdate {
+    /// Checks in the background and downloads what it finds.
+    Auto,
+    /// Checks in the background; downloads when the user clicks.
+    Ask,
+    /// Checks only when the user asks for it; downloads when they click.
+    Off,
+}
+
+impl AutoUpdate {
+    pub const OPTIONS: [Self; 3] = [Self::Auto, Self::Ask, Self::Off];
+
+    pub fn from_setting(text: &str) -> Option<Self> {
+        Self::OPTIONS
+            .into_iter()
+            .find(|option| option.setting().eq_ignore_ascii_case(text.trim()))
+    }
+
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Ask => "ask",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Auto => t!("settings-auto-update-auto"),
+            Self::Ask => t!("settings-auto-update-ask"),
+            Self::Off => t!("settings-auto-update-off"),
         }
     }
 }
@@ -1228,6 +1271,18 @@ mod tests {
     }
 
     #[test]
+    fn auto_update_setting_is_auto_ask_or_off() {
+        let setting = |text: &str| parse(text).unwrap().auto_update;
+        assert_eq!(setting("{}"), AutoUpdate::Off);
+        for option in AutoUpdate::OPTIONS {
+            let text = set_top_level_value(DEFAULT_FILE, "auto_update", &json!(option.setting()));
+            assert_eq!(setting(&text), option);
+        }
+        assert_eq!(setting(r#"{ "auto_update": " Ask " }"#), AutoUpdate::Ask);
+        assert_eq!(setting(r#"{ "auto_update": "never" }"#), AutoUpdate::Off);
+    }
+
+    #[test]
     fn content_width_is_pixels_or_full() {
         let width = |text: &str| parse(text).unwrap().content_max_width;
         assert_eq!(width("{}"), Some(DEFAULT_CONTENT_WIDTH));
@@ -1414,11 +1469,11 @@ mod tests {
     #[test]
     fn behavior_booleans_parse_and_fall_back_to_defaults() {
         let parsed = parse(r#"{ "auto_update": true, "notify_on_complete": false }"#).unwrap();
-        assert!(parsed.auto_update);
+        assert_eq!(parsed.auto_update, AutoUpdate::Auto);
         assert!(!parsed.notify_on_complete);
 
         let fallback = parse(r#"{ "auto_update": "yes", "notify_on_complete": 1 }"#).unwrap();
-        assert!(!fallback.auto_update);
+        assert_eq!(fallback.auto_update, AutoUpdate::Off);
         assert!(fallback.notify_on_complete);
     }
 }

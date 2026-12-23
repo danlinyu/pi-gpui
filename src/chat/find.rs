@@ -63,7 +63,14 @@ impl ChatView {
         }
         if let Some(bar) = &self.find {
             let input = bar.input.clone();
-            input.update(cx, |input, cx| input.select_all_text(cx));
+            // As in Zed: the selected text, when it is on one line.
+            let seed = self.selection.read(cx).find_seed();
+            input.update(cx, |input, cx| {
+                if let Some(seed) = seed {
+                    input.set_text(seed, cx);
+                }
+                input.select_all_text(cx);
+            });
             window.focus(&input.read(cx).focus_handle(cx));
         }
         cx.notify();

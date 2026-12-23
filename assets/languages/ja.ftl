@@ -143,6 +143,7 @@ hub-close-all-question = { $count ->
 
 hub-up-to-date = Pi GPUI { $version } は最新です。
 hub-update-ready = Pi GPUI { $version } の準備ができました: タイトルバーの「再起動して更新」を使ってください。
+hub-update-available = Pi GPUI { $version } が利用できます: 左パネルの下にある表示をクリックすると、変更点の確認とダウンロードができます。
 hub-update-failed = 更新に失敗しました: { $error }
 hub-updated = Pi GPUI { $version } に更新しました（{ $previous } から）。
 hub-restart-question = pi はまだ作業中です。それでも再起動しますか？
@@ -561,6 +562,9 @@ file-source = ソース
 file-wrap = 折り返し
 file-wrap-hint-on = 長い行を折り返します
 file-wrap-hint-off = 長い行を横にスクロールします
+file-find-placeholder = このファイル内を検索…
+file-find-count = { $current } / { $total }
+file-find-count-more = { $current } / { $total }+
 # { $count } は数値で文の形を選びます。{ $shown } は読みやすい形で書いた
 # { $count }: 「1,204」。
 file-status-lines = { $count ->
@@ -650,6 +654,12 @@ settings-code-font = コードフォント
 settings-code-font-about = コードブロック・ツール出力・インラインコードのフォントファミリー。
 settings-code-size = コードサイズ
 settings-code-size-about = メッセージ内のコードブロックと開いたファイルの文字サイズ。
+settings-updates = アップデート
+settings-auto-update = アプリの更新
+settings-auto-update-about = 「自動」は新しいバージョンをバックグラウンドでダウンロードし、再起動は好きなときに行えます。「先に確認」は新しいバージョンがあることを知らせ、クリックするとダウンロードします。「オフ」は「アップデートを確認」を使ったときだけ探し、その場合も先に確認します。
+settings-auto-update-auto = 自動
+settings-auto-update-ask = 先に確認
+settings-auto-update-off = オフ
 
 ## 設定: pi をモデルプロバイダーにログイン
 
@@ -710,6 +720,11 @@ piup-done-reloaded = { $label }: 完了しました。開いていたセッシ�
 # 一部のセッションは再読み込みされませんでした。pi がそこで作業中だからです。
 piup-done-reload = { $label }: 完了しました。pi が作業中のセッションは、再読み込み（⌘⇧R）するまで前のバージョンのままです。
 piup-failed = { $label } に失敗しました: { $error }
+# pi のバージョンの横にあるボタンと、その確認の結果。
+piup-check = pi と拡張機能の更新を確認
+piup-checking = 確認中…
+piup-up-to-date = pi と拡張機能は最新です。
+piup-check-failed = 更新を確認できませんでした: { $error }
 # 拡張機能に更新があるときのタイトルバー。
 piup-extensions = { $count ->
    *[other] { $count } 件の拡張機能
@@ -718,6 +733,12 @@ piup-update-all = { $count } 件をすべて更新
 piup-updating-extensions = { $count ->
    *[other] { $count } 件の拡張機能を更新中
 }
+
+appup-available = Pi GPUI { $version } が利用できます
+appup-title = Pi GPUI の更新
+appup-about = バックグラウンドでダウンロードします。準備ができると、タイトルバーに「再起動して更新」が表示されます。
+appup-download = ダウンロード
+appup-see-changes = 変更点を見る
 
 ## pi の実行
 
@@ -760,6 +781,12 @@ update-could-not-replace = アプリを置き換えできませんでした: { $
 update-could-not-install = 更新をインストールできませんでした: { $error }
 update-app-has-no-name = アプリに名前がありません
 update-missing-key = ダウンロードしたものに { $key } がありません
+update-not-signed-by-developer = この更新は Pi GPUI の開発者の署名がないため、インストールしませんでした。今のバージョンのままです（{ $error }）
+update-not-signed = Pi GPUI { $version } には署名がないため、インストールしませんでした。今のバージョンのままです。新しいリリースには、すべてのビルドが終わってから署名が付きます。
+update-signature-not-valid = Pi GPUI { $version } の署名が正しくないため、インストールしませんでした。今のバージョンのままです
+update-signature-other-version = Pi GPUI { $version } の署名はバージョン { $found } のものなので、インストールしませんでした。今のバージョンのままです
+update-signature-other-file = 更新の署名に { $file } が含まれていないため、インストールしませんでした。今のバージョンのままです
+update-download-changed = ダウンロードしたファイルは署名されたものと違うため、インストールしませんでした。今のバージョンのままです
 
 ## セッションファイルの削除
 
@@ -867,8 +894,6 @@ chat-steer = 割り込み
 notify-needs-input = 入力を待っています
 notify-needs-input-title = 入力を待っています: { $title }
 notify-run-finished = 応答が完了しました
-settings-auto-update = 自動アップデート
-settings-auto-update-about = バックグラウンドでアップストリームの更新を確認・準備します。オフでも手動確認は利用できます。
 settings-behavior = 動作
 settings-notify-on-complete = 完了通知
 settings-notify-on-complete-about = ウィンドウが非アクティブなときに、応答完了や入力待ちをデスクトップ通知でお知らせします。

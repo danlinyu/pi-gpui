@@ -505,7 +505,7 @@ fn child_path(
     std::env::join_paths(directories).unwrap_or_default()
 }
 
-fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<String, String> {
+pub(crate) fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<String, String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

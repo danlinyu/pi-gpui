@@ -25,7 +25,7 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       # rust-toolchain.toml pins the compiler; rustup installs it on first use.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Test
         run: cargo test --locked
@@ -117,7 +117,7 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install cargo-about
         run: cargo install cargo-about --locked --features cli --version 0.9.3
@@ -189,7 +189,7 @@ jobs:
       - name: Install build dependencies
         run: script/linux-deps.sh
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Test
         run: cargo test --locked
@@ -223,7 +223,7 @@ jobs:
             exit 1
           fi
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Test
         run: cargo test --locked
@@ -242,3 +242,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: script/upload-release-asset.sh target/release/pi-gpui-*-windows.zip
+
+  # Signs the hashes of everything the jobs above uploaded. The app installs
+  # only what this signature covers, so until this job is done nobody is
+  # offered the release. It also runs when a build other than the arm64 Mac
+  # one failed: the systems that are up get their update, and running the
+  # failed job again signs the release again with its asset.
+  sign:
+    needs: [macos, macos-intel, linux, windows]
+    if: ${{ !cancelled() && needs.macos.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
+      - name: Download the assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/release"
+
+      # The key is a repository secret; see "Signing" in README.md.
+      - name: Sign them
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          key="$RUNNER_TEMP/update-signing.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
+          script/sign-release.sh "$RUNNER_TEMP/release" "${GITHUB_REF_NAME#v}" "$key"
+
+      - name: Add the signature to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/upload-release-asset.sh "$RUNNER_TEMP/release/SHA256SUMS" "$RUNNER_TEMP/release/SHA256SUMS.minisig"

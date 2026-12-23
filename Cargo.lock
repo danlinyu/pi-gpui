@@ -3108,6 +3108,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3626,7 +3632,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pi-gpui"
-version = "0.2.38-workbench.4"
+version = "0.2.39-workbench.4"
 dependencies = [
  "base64 0.23.1",
  "block",
@@ -3635,12 +3641,14 @@ dependencies = [
  "gpui",
  "image",
  "libc",
+ "minisign-verify",
  "objc",
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
  "raw-window-handle",
  "regex",
  "serde_json",
+ "sha2",
  "syntect",
  "sys-locale",
  "two-face",

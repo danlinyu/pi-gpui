@@ -144,6 +144,7 @@ hub-close-all-question = { $count ->
 
 hub-up-to-date = Pi GPUI { $version }: це остання версія.
 hub-update-ready = Версія Pi GPUI { $version } готова: натисніть «Перезапустити й оновити» в заголовку вікна.
+hub-update-available = Доступна версія Pi GPUI { $version }: натисніть на неї внизу лівої панелі, щоб переглянути зміни й завантажити.
 hub-update-failed = Не вдалося оновити: { $error }
 hub-updated = Застосунок оновлено до Pi GPUI { $version } (з { $previous }).
 hub-restart-question = pi ще працює. Усе одно перезапустити?
@@ -586,6 +587,9 @@ file-source = Джерело
 file-wrap = Перенос
 file-wrap-hint-on = Довгі рядки переносяться
 file-wrap-hint-off = Довгі рядки прокручуються горизонтально
+file-find-placeholder = Знайти в цьому файлі…
+file-find-count = { $current } з { $total }
+file-find-count-more = { $current } з { $total }+
 # { $count } is a number that picks the form; { $shown } is { $count }
 # written for reading: "1,204".
 file-status-lines = { $count ->
@@ -680,6 +684,12 @@ settings-code-font = Шрифт коду
 settings-code-font-about = Шрифт блоків коду, виводу інструментів і коду в рядку.
 settings-code-size = Розмір коду
 settings-code-size-about = Розмір тексту в блоках коду в повідомленнях і у відкритих файлах.
+settings-updates = Оновлення
+settings-auto-update = Оновлення застосунку
+settings-auto-update-about = «Автоматично» завантажує нову версію у фоні, а перезапускаєте ви, коли зручно. «Спершу питати» показує, що вона є, і завантажує після натискання. «Вимкнено» шукає лише тоді, коли ви натиснете «Перевірити оновлення», і теж спершу питає.
+settings-auto-update-auto = Автоматично
+settings-auto-update-ask = Спершу питати
+settings-auto-update-off = Вимкнено
 
 ## Settings: logging pi in to a model provider
 
@@ -740,6 +750,11 @@ piup-done-reloaded = { $label }: готово. Відкриті сесії пе�
 # Some sessions were reloaded; these were not, because pi is working in them.
 piup-done-reload = { $label }: готово. Сесії, у яких працює pi, залишаться на попередній версії, поки ви їх не перезавантажите (⌘⇧R).
 piup-failed = { $label }: помилка: { $error }
+# The button next to the pi version, and how its check ended.
+piup-check = Перевірити оновлення pi та розширень
+piup-checking = Перевірка…
+piup-up-to-date = pi та розширення вже найновіші.
+piup-check-failed = Не вдалося перевірити оновлення: { $error }
 # In the title bar, when extensions have updates.
 piup-extensions = { $count ->
     [one] { $count } розширення
@@ -751,6 +766,12 @@ piup-updating-extensions = { $count ->
     [one] Оновлення { $count } розширення
    *[other] Оновлення { $count } розширень
 }
+
+appup-available = Доступна Pi GPUI { $version }
+appup-title = Оновлення Pi GPUI
+appup-about = Завантажується у фоні. Коли все буде готово, у заголовку вікна з’явиться «Перезапустити й оновити».
+appup-download = Завантажити
+appup-see-changes = Переглянути зміни
 
 ## Running pi
 
@@ -793,6 +814,12 @@ update-could-not-replace = не вдалося замінити застосун
 update-could-not-install = не вдалося встановити оновлення: { $error }
 update-app-has-no-name = у застосунку немає імені
 update-missing-key = у завантаженому застосунку немає { $key }
+update-not-signed-by-developer = оновлення не підписане розробником Pi GPUI, тому його не встановлено і ця версія лишається ({ $error })
+update-not-signed = Pi GPUI { $version } не має підпису, тому її не встановлено і ця версія лишається. Новий випуск отримує підпис, коли готові всі його збірки.
+update-signature-not-valid = підпис Pi GPUI { $version } недійсний, тому її не встановлено і ця версія лишається
+update-signature-other-version = підпис Pi GPUI { $version } належить версії { $found }, тому її не встановлено і ця версія лишається
+update-signature-other-file = підпис оновлення не охоплює { $file }, тому його не встановлено і ця версія лишається
+update-download-changed = завантажений файл не той, що був підписаний, тому його не встановлено і ця версія лишається
 
 ## Deleting a session file
 
@@ -902,8 +929,6 @@ chat-steer = Спрямувати
 notify-needs-input = Очікує вашої відповіді
 notify-needs-input-title = Очікує вашої відповіді: { $title }
 notify-run-finished = Відповідь завершено
-settings-auto-update = Автоматичні оновлення
-settings-auto-update-about = Перевіряти та завантажувати оновлення у фоні. Ручна перевірка працює навіть коли вимкнено.
 settings-behavior = Поведінка
 settings-notify-on-complete = Сповіщення про завершення
 settings-notify-on-complete-about = Надсилати системне сповіщення, коли виконання завершилося або потрібен ввід, поки вікно не в фокусі.

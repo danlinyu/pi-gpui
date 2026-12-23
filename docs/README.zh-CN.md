@@ -4,7 +4,7 @@
 
 [pi](https://github.com/earendil-works/pi) 编程智能体的原生 GUI 桌面客户端，用 Rust 和 [GPUI](https://www.gpui.rs)（Zed 编辑器使用的 UI 框架）编写。支持 macOS、Linux 和 Windows（测试版）。没有 Electron，也没有 webview。它通过 RPC 运行你已经安装的 pi，所以你的模型、扩展、技能和会话都和在终端里一样可用。
 
-应用大小 16 MB，窗口约 0.4 秒出现，空闲时占用约 75 MB 内存。基于 Electron 的 pi 客户端需要 0.5 到 1.1 秒和 190 到 430 MB（[测试方法](BENCHMARKS.md)）。
+应用占用磁盘约 25 MB，窗口约 0.4 秒出现，空闲时占用约 75 MB 内存。基于 Electron 的 pi 客户端需要 0.5 到 1.1 秒和 190 到 430 MB（启动时间和内存用 0.1.11 测得，[测试方法](BENCHMARKS.md)）。
 
 [官网](https://pi-gpui.dev) · [下载](https://github.com/bytesbay/pi-gpui/releases/latest) · [插件文档（英文）](PLUGINS.md)
 
@@ -34,7 +34,7 @@ curl -fsSL https://pi-gpui.dev/install.sh | sh
 
 从 [Releases](https://github.com/bytesbay/pi-gpui/releases) 下载 `pi-gpui-*-x86_64-windows.zip`，解压到任意有写权限的位置，运行 `pi-gpui.app\bin\pi-gpui.exe`。安装包还没有代码签名，SmartScreen 会提示一次：点「更多信息」→「仍要运行」。Windows 版是新的，目前只验证过能启动，还没有完整用过，遇到问题请提 issue。
 
-三个系统上应用都会自动更新：新版本下载完成后，标题栏会出现 "Restart to update"。
+三个系统上应用都会自动更新：新版本下载完成后，标题栏会出现 "Restart to update"。只会安装带有本项目签名的下载文件。想自己决定何时更新，可以把**设置 → 应用更新**（`settings.json` 中的 `auto_update`）设为“先询问”（`ask`）：显示新版本和更新内容，点击后才下载；或设为“关闭”（`off`）：只在你使用“检查更新”时才查找。
 
 需要 pi 1.4 或更高的 1.x 版本。应用会在 `PI_EXECUTABLE`、`PATH` 或登录 shell 中查找 pi（所以 nvm 安装的 pi 也能找到）。
 
@@ -71,7 +71,7 @@ pi install npm:pi-gpui
 - Ayu Dark 和 Ayu Light 主题，默认跟随系统的浅色或深色模式。
 - 界面支持简体中文，另有英语、乌克兰语、白俄罗斯语、波兰语、俄语、德语、西班牙语、法语、巴西葡萄牙语和日语。默认跟随系统语言，也可以在设置里切换；翻译是文本文件，可以自己修改或添加语言，见 [docs/LANGUAGES.md](LANGUAGES.md)。
 - 会话可以重命名、隐藏、关闭（⌘W 停止它的 pi，会话保留）或删除（移到废纸篓）。
-- pi 和扩展的更新显示在 pi 版本旁边，并说明应用是否支持新的 pi。只有你点击时才会用 pi 自己的 `pi update` 更新。
+- pi 和扩展的更新显示在 pi 版本旁边，并说明应用是否支持新的 pi。只有你点击时才会用 pi 自己的 `pi update` 更新。把鼠标移到 pi 版本上，会出现重新检查更新的按钮。
 
 ## 快捷键
 

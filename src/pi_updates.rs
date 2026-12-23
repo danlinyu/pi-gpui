@@ -8,12 +8,16 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::pi::{self, Installation, Version};
 
 const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// A little more than curl's own `--max-time`, whose message says more.
+const REGISTRY_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PackageUpdate {
@@ -41,6 +45,86 @@ pub struct Updates {
     pub packages: Vec<PackageUpdate>,
 }
 
+/// What one check found. pi and its packages are looked up separately, so
+/// one can fail without the other.
+pub struct Check {
+    pi: Result<Option<Version>, String>,
+    packages: Result<Vec<PackageUpdate>, String>,
+}
+
+impl Updates {
+    pub fn is_empty(&self) -> bool {
+        self.pi.is_none() && self.packages.is_empty()
+    }
+
+    /// Takes over what a check found and returns why it failed, if it did.
+    /// The part that failed keeps what was known before.
+    pub fn apply(&mut self, check: Check) -> Option<String> {
+        let mut failure = None;
+        match check.packages {
+            Ok(packages) => self.packages = packages,
+            Err(error) => failure = Some(error),
+        }
+        match check.pi {
+            Ok(pi) => self.pi = pi,
+            Err(error) => failure = Some(error),
+        }
+        failure
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CheckReason {
+    /// pi was found, reloaded or updated: a check that is already running
+    /// may have looked at the old one.
+    PiChanged,
+    /// The user pressed the button and waits for an answer.
+    User,
+    /// A plugin called `app.checkUpdates`.
+    Plugin,
+}
+
+/// Keeps a setup to one check at a time.
+#[derive(Default)]
+pub struct CheckState {
+    running: bool,
+    asked: bool,
+    again: bool,
+}
+
+/// What to do when a check has ended.
+#[derive(Debug, PartialEq)]
+pub struct Finished {
+    /// The user waits for the result.
+    pub asked: bool,
+    /// The result is out of date: check once more instead of using it.
+    pub again: bool,
+}
+
+impl CheckState {
+    /// Whether to start a check now. While one runs, the request joins it.
+    pub fn request(&mut self, reason: CheckReason) -> bool {
+        self.asked |= reason == CheckReason::User;
+        self.again |= self.running && reason == CheckReason::PiChanged;
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    pub fn finish(&mut self) -> Finished {
+        let Self { asked, again, .. } = std::mem::take(self);
+        Finished { asked, again }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// A check the user asked for is running. One the app started by itself
+    /// stays quiet.
+    pub fn is_shown(&self) -> bool {
+        self.running && self.asked
+    }
+}
+
 pub fn compatibility(version: Version) -> PiCompatibility {
     if !pi::supports(version) {
         PiCompatibility::NeedsAppUpdate
@@ -51,26 +135,38 @@ pub fn compatibility(version: Version) -> PiCompatibility {
     }
 }
 
-/// Looks up what can be updated. Blocking (runs `pi list` and curl).
-pub fn check(installation: &Installation) -> Updates {
-    let pi = latest_version(PI_PACKAGE)
-        .and_then(|latest| Version::find_in(&latest))
-        .filter(|latest| *latest > installation.version);
-    let packages = installed_packages(installation)
-        .into_iter()
-        .filter_map(|(source, path)| {
-            let name = npm_name(&source)?;
-            let current = package_version(&path)?;
-            let latest = latest_version(&name)?;
-            is_newer(&latest, &current).then_some(PackageUpdate {
+/// Looks up what can be updated, always fresh from the registry. Blocking
+/// (runs `pi list` and curl).
+pub fn check(installation: &Installation) -> Check {
+    Check {
+        pi: latest_version(PI_PACKAGE).map(|latest| {
+            latest
+                .and_then(|latest| Version::find_in(&latest))
+                .filter(|latest| *latest > installation.version)
+        }),
+        packages: check_packages(installation),
+    }
+}
+
+fn check_packages(installation: &Installation) -> Result<Vec<PackageUpdate>, String> {
+    let mut updates = Vec::new();
+    for (source, path) in installed_packages(installation)? {
+        let (Some(name), Some(current)) = (npm_name(&source), package_version(&path)) else {
+            continue;
+        };
+        let Some(latest) = latest_version(&name)? else {
+            continue;
+        };
+        if is_newer(&latest, &current) {
+            updates.push(PackageUpdate {
                 source,
                 name,
                 current,
                 latest,
-            })
-        })
-        .collect();
-    Updates { pi, packages }
+            });
+        }
+    }
+    Ok(updates)
 }
 
 /// Runs `pi update <args>` and returns its output. Blocking.
@@ -99,11 +195,9 @@ pub fn run(installation: &Installation, args: &[&str]) -> Result<String, String>
 }
 
 /// `(source, install path)` pairs from `pi list`.
-fn installed_packages(installation: &Installation) -> Vec<(String, PathBuf)> {
-    let Ok(output) = installation.command().arg("list").output() else {
-        return Vec::new();
-    };
-    parse_list(&String::from_utf8_lossy(&output.stdout))
+fn installed_packages(installation: &Installation) -> Result<Vec<(String, PathBuf)>, String> {
+    pi::run_with_timeout(installation.command().arg("list"), LIST_TIMEOUT)
+        .map(|text| parse_list(&text))
 }
 
 fn parse_list(text: &str) -> Vec<(String, PathBuf)> {
@@ -145,18 +239,27 @@ fn package_version(path: &Path) -> Option<String> {
     manifest["version"].as_str().map(str::to_string)
 }
 
-fn latest_version(name: &str) -> Option<String> {
+/// The newest version on npm, `None` for a package that is not there (e.g.
+/// one from a private registry).
+fn latest_version(name: &str) -> Result<Option<String>, String> {
     let mut command = Command::new("curl");
     command
         .args(["-fsSL", "--max-time", "15"])
         .arg(format!("https://registry.npmjs.org/{name}/latest"));
     crate::platform::hide_console(&mut command);
-    let output = command.output().ok()?;
-    if !output.status.success() {
-        return None;
+    match pi::run_with_timeout(&mut command, REGISTRY_TIMEOUT) {
+        Ok(text) => {
+            let manifest: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+            Ok(manifest["version"].as_str().map(str::to_string))
+        }
+        Err(error) if is_not_found(&error) => Ok(None),
+        Err(error) => Err(error),
     }
-    let manifest: Value = serde_json::from_slice(&output.stdout).ok()?;
-    manifest["version"].as_str().map(str::to_string)
+}
+
+/// curl's message for a 404: "curl: (22) The requested URL returned error: 404".
+fn is_not_found(error: &str) -> bool {
+    error.starts_with("curl: (22)") && error.contains("404")
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
@@ -203,5 +306,85 @@ mod tests {
             compatibility(version("2.0.0")),
             PiCompatibility::NeedsAppUpdate
         );
+    }
+
+    fn package(name: &str) -> PackageUpdate {
+        PackageUpdate {
+            source: format!("npm:{name}"),
+            name: name.to_string(),
+            current: "1.0.0".to_string(),
+            latest: "1.1.0".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_failed_part_of_a_check_keeps_what_was_known() {
+        let mut updates = Updates {
+            pi: Version::find_in("1.11.0"),
+            packages: vec![package("old")],
+        };
+        let failure = updates.apply(Check {
+            pi: Err("offline".to_string()),
+            packages: Ok(vec![package("new")]),
+        });
+        assert_eq!(failure.as_deref(), Some("offline"));
+        assert_eq!(updates.pi, Version::find_in("1.11.0"));
+        assert_eq!(updates.packages, [package("new")]);
+
+        let failure = updates.apply(Check {
+            pi: Ok(None),
+            packages: Ok(Vec::new()),
+        });
+        assert_eq!(failure, None);
+        assert!(updates.is_empty());
+    }
+
+    #[test]
+    fn a_setup_runs_one_check_at_a_time() {
+        let mut checks = CheckState::default();
+        assert!(checks.request(CheckReason::PiChanged));
+        assert!(!checks.is_shown());
+        // The user joins the check that is running, and gets its answer.
+        assert!(!checks.request(CheckReason::User));
+        assert!(!checks.request(CheckReason::User));
+        assert!(checks.is_shown());
+        assert_eq!(
+            checks.finish(),
+            Finished {
+                asked: true,
+                again: false
+            }
+        );
+        assert!(!checks.is_running());
+        // Nothing of it is left for the next one.
+        assert!(checks.request(CheckReason::Plugin));
+        assert!(!checks.is_shown());
+    }
+
+    #[test]
+    fn a_check_that_saw_the_old_pi_runs_again() {
+        let mut checks = CheckState::default();
+        assert!(checks.request(CheckReason::User));
+        assert!(!checks.request(CheckReason::PiChanged));
+        assert_eq!(
+            checks.finish(),
+            Finished {
+                asked: true,
+                again: true
+            }
+        );
+    }
+
+    #[test]
+    fn only_a_missing_package_is_not_an_error() {
+        assert!(is_not_found(
+            "curl: (22) The requested URL returned error: 404"
+        ));
+        assert!(!is_not_found(
+            "curl: (22) The requested URL returned error: 503"
+        ));
+        assert!(!is_not_found(
+            "curl: (6) Could not resolve host: registry.npmjs.org"
+        ));
     }
 }

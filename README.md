@@ -2,7 +2,7 @@
 
 A native GUI for the [pi](https://github.com/earendil-works/pi) coding agent, written in Rust with [GPUI](https://www.gpui.rs), the UI framework behind Zed. No Electron, no webview. It runs the pi you already have over RPC, with the same models, extensions, skills and sessions you use in the terminal. For macOS, Linux and Windows.
 
-The app is 16 MB, its window is up in about 0.4 s, and it uses about 75 MB of memory at idle. Electron clients for pi take 0.5 to 1.1 s and 190 to 430 MB. Measured on an M1 Pro with no projects open, counting each app's own processes ([method and script](docs/BENCHMARKS.md)).
+The app takes about 25 MB on disk, its window is up in about 0.4 s, and it uses about 75 MB of memory at idle. Electron clients for pi take 0.5 to 1.1 s and 190 to 430 MB. Speed and memory were measured with 0.1.11 on an M1 Pro with no projects open, counting each app's own processes ([method and script](docs/BENCHMARKS.md)).
 
 [![macOS 13+, Apple silicon and Intel](https://img.shields.io/badge/macOS-13%2B%20Apple%20silicon%20%C2%B7%20Intel%20(beta)-111?logo=apple&logoColor=white)](#install)
 [![Linux x86_64 and arm64](https://img.shields.io/badge/Linux-x86__64%20%C2%B7%20arm64%20(beta)-111?logo=linux&logoColor=white)](#install)
@@ -39,7 +39,7 @@ The [script](site/install.sh) puts the app in `~/.local/pi-gpui.app`, links `~/.
 
 Download `pi-gpui-*-x86_64-windows.zip` from [Releases](https://github.com/bytesbay/pi-gpui/releases) and unpack it anywhere you can write, then run `pi-gpui.app\bin\pi-gpui.exe`. The build is not code-signed yet, so SmartScreen asks once; "More info" → "Run anyway". See [Windows](#windows) for what differs from the Mac app.
 
-On every system the app updates itself: when a new version is downloaded, "Restart to update" appears in the title bar.
+On every system the app updates itself: when a new version is downloaded, "Restart to update" appears in the title bar. It installs only downloads that carry the project's signature (see [Signing](#signing)). To decide yourself, set **Settings → App updates** (`auto_update` in `settings.json`) to "Ask first" (`ask`), which shows a new version with its changes and downloads it when you click, or to "Off" (`off`), which only looks when you use Check for Updates.
 
 Needs pi 1.4 or newer within pi 1.x. The app finds pi in `PI_EXECUTABLE`, `PATH` or your login shell (so nvm installs work).
 
@@ -63,9 +63,9 @@ Plugins can draw live views inside tool calls, in any language. [This one](examp
 - Slash commands: pi's extension commands, prompt templates and skills, plus `/compact`, `/tree`, `/fork`, `/clone`, `/model`, `/new`, `/name`, `/session`, `/copy`, `/export`.
 - Skills anywhere in a message, and several at once: type `/` in the middle of a sentence to pick one. pi itself loads a skill only from `/skill:name` at the very start; for the others the app puts their instructions before your message, the same way.
 - Side panels like Zed's docks: projects on the left; the project's files (colored by git status) and its git changes in a floating panel on the right. Right-click a panel's tab to move it to the other side; drag a panel's edge to resize it.
-- Read-only file tabs from the Files panel: text with syntax colors and line numbers, Markdown with a Source/Preview toggle, and images or SVGs. Long lines wrap; switch Wrap off to scroll them sideways instead. A line under the tab shows the file size, the number of lines and characters and the line endings, or the size of an image. A tab reloads when the file changes on disk, and "Open in editor" is still there. File tabs open in the main tab bar or, with "Side pane" in Settings, in a pane beside the chat; drag its edge to resize it.
+- Read-only file tabs from the Files panel: text with syntax colors and line numbers, Markdown with a Source/Preview toggle, and images or SVGs. Long lines wrap; switch Wrap off to scroll them sideways instead. A line under the tab shows the file size, the number of lines and characters and the line endings, or the size of an image. A tab reloads when the file changes on disk, and "Open in editor" is still there. File tabs open in the main tab bar or, with "Side pane" in Settings, in a pane beside the chat; drag its edge to resize it. `⌘F` finds text in a file tab, with the same keys as find in the chat.
 - Session tree with keyboard navigation and branch summaries.
-- Find in the open session (`⌘F`): every match is marked, `↩` and `⇧↩` (or `⌘G` and `⌘⇧G`) step through them and scroll to each one.
+- Find in the open session (`⌘F`): every match is marked, `↩` and `⇧↩` (or `⌘G` and `⌘⇧G`) step through them and scroll to each one. With text selected, `⌘F` looks for that text, here and in file tabs.
 - Search every session of every project (`⌘⇧F`), like Zed's project search: plain text or a regular expression, match case and whole words. Matching lines are grouped by session; `↩` or a click opens the session at that line. Your messages and pi's answers are searched, tool output is not.
 - Type `@` in the message field to pick a file or folder of the project, like in pi's terminal. The message gets `@path` as text and pi reads the file with its tools. Picking a folder lets you keep typing inside it; a picked file is one unit, like a chip, so Backspace deletes it whole.
 - Paste or drop files and images into the message field. They show up as chips in the text (hover an image to preview it) and are sent as paths, like in pi's terminal: a pasted image is saved to `$TMPDIR/pi-clipboard-*.png`, a file gets a temporary link. Images in messages and tool results are shown in the transcript.
@@ -86,7 +86,7 @@ Plugins can draw live views inside tool calls, in any language. [This one](examp
 - Scrollbars in the chat, the sidebar, Settings and the panels: drag the thumb, or click the track to jump there. They follow the system by default (on macOS they show while scrolling unless System Settings says otherwise); Settings can make them always or never visible.
 - The interface in English, Simplified Chinese, Ukrainian, Belarusian, Polish, Russian, German, Spanish, French, Brazilian Portuguese and Japanese. It follows the system language, and a text file adds a language of your own; see [docs/LANGUAGES.md](docs/LANGUAGES.md).
 - Sessions can be renamed, hidden, closed (⌘W stops their pi, the session stays) or deleted (to the Trash).
-- Updates for pi and its extensions next to the pi version, with versions and whether this app supports the new pi. Applied with pi's own `pi update`, only when you click.
+- Updates for pi and its extensions next to the pi version, with versions and whether this app supports the new pi. Applied with pi's own `pi update`, only when you click. Hover the pi version for a button that checks again.
 
 ## Keys
 
@@ -101,7 +101,7 @@ Plugins can draw live views inside tool calls, in any language. [This one](examp
 | `⌘+` / `⌘−` / `⌘0` | Bigger, smaller, or default text in the chat (messages and code together); saved in `settings.json`. The size of the rest of the interface is "Interface size" in Settings |
 | `⌘B` / `⌘R` | Show or hide the left / right panel |
 | `⌘⇧T` | Session tree |
-| `⌘F` | Find in this session (`↩` / `⇧↩` next and previous match, `esc` closes) |
+| `⌘F` | Find in this session or file tab (`↩` / `⇧↩` next and previous match, `esc` closes) |
 | `⌘⇧F` | Search sessions (`⌥⌘C` match case, `⌥⌘W` whole words, `⌥⌘X` regex) |
 | `⌘⇧C` | Compact the context (also the button next to the context ring) |
 | `⌘⇧M` | Model and thinking level |
@@ -199,7 +199,7 @@ A language is a [Fluent](https://projectfluent.org) text file. "New language" on
 
 ## Compatibility
 
-The app has its own version and supports a range of pi versions (`MIN_PI` and `TESTED_PI` in `src/pi.rs`). pi minors newer than the tested one still run, marked "not tested yet". Each release publishes `pi-compat.json`, and the updater only offers releases that support your pi. The app updates pi only when you click.
+The app has its own version and supports a range of pi versions (`MIN_PI` and `TESTED_PI` in `src/pi.rs`). pi minors newer than the tested one still run, marked "not tested yet". Each release publishes `pi-compat.json`, and the updater only offers releases that support your pi and are [signed](#signing). The app updates pi only when you click.
 
 Tree navigation needs something pi's RPC lacks, so the app passes a small extension of its own (`extensions/pi-gpui-bridge.ts`) to the pi processes it starts. Nothing is installed.
 
@@ -250,7 +250,7 @@ script/bundle-windows.ps1 # Windows: target/release/pi-gpui.app and the release 
 script/release.sh       # tag the Cargo.toml version; CI builds and publishes the release
 ```
 
-Rust 1.90 (pinned). On macOS you need Xcode; shaders compile at startup, so the Metal Toolchain is not needed. On Debian and Ubuntu `script/linux-deps.sh` installs the libraries the build needs (xkbcommon, Wayland, XCB, fontconfig, freetype); other distributions have the same ones under their own names. On Windows the "Desktop development with C++" workload of Visual Studio Build Tools and the Windows SDK are enough; release builds compile the HLSL shaders with the SDK's `fxc.exe`. The bundle scripts write `THIRD_PARTY_LICENSES.txt` with [cargo-about](https://github.com/EmbarkStudios/cargo-about) (`cargo install cargo-about --locked --features cli`); without it they skip that file outside CI. Set `PI_GPUI_PRETEND_VERSION=<older>` to try the update flow against a real release.
+Rust 1.90 (pinned). On macOS you need Xcode; shaders compile at startup, so the Metal Toolchain is not needed. On Debian and Ubuntu `script/linux-deps.sh` installs the libraries the build needs (xkbcommon, Wayland, XCB, fontconfig, freetype); other distributions have the same ones under their own names. On Windows the "Desktop development with C++" workload of Visual Studio Build Tools and the Windows SDK are enough; release builds compile the HLSL shaders with the SDK's `fxc.exe`. The bundle scripts write `THIRD_PARTY_LICENSES.txt` with [cargo-about](https://github.com/EmbarkStudios/cargo-about) (`cargo install cargo-about --locked --features cli`); without it they skip that file outside CI. Set `PI_GPUI_PRETEND_VERSION=<older>` to try the update flow against a real release. A debug build also takes `PI_GPUI_UPDATE_URL=<url>`, a server that answers like `https://github.com/bytesbay/pi-gpui/releases`, and `PI_GPUI_UPDATE_KEY=<public key>`, the minisign key to trust instead of the app's.
 
 On macOS a local build is its own app, `Pi GPUI Dev.app` with the id `dev.pi-gpui.dev`: it does not update itself, does not take `pi-gpui://` links, and keeps its own macOS permissions. macOS ties a permission such as Accessibility to the app's id and signature, and a local build has a new ad-hoc signature every time, so under the release's id it would break the installed app's permissions. Only a build signed with `SIGN_IDENTITY` (the release workflow) is `Pi GPUI.app`.
 
@@ -267,6 +267,7 @@ Releases are signed with a Developer ID certificate and notarized, so Gatekeeper
 | `APPLE_API_KEY_P8` | App Store Connect API key (.p8 file contents), role Developer |
 | `APPLE_API_KEY_ID` | that key's ID |
 | `APPLE_API_ISSUER_ID` | the Issuer ID shown above the keys list |
+| `UPDATE_SIGNING_KEY` | [minisign](https://jedisct1.github.io/minisign/) secret key that signs the hashes of the release (see below) |
 
 To sign and notarize locally:
 
@@ -275,6 +276,15 @@ xcrun notarytool store-credentials pi-gpui   # once; asks for the API key or an 
 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" script/bundle.sh
 NOTARY_PROFILE=pi-gpui script/notarize.sh
 ```
+
+Every release also has `SHA256SUMS`, its version and the SHA-256 of each asset, and `SHA256SUMS.minisig`, a minisign signature of that file made by the last job of the release workflow (`script/sign-release.sh`). The app installs an update, on macOS, Linux and Windows, only when that signature is made with the key in [assets/update-signing.pub](assets/update-signing.pub), is for that version, and the download is the file it lists. On macOS the app also has to carry the Developer ID signature of this project, checked before the update is staged and again before it replaces the running app. To check a download yourself, put it next to the two files and run:
+
+```sh
+minisign -V -p update-signing.pub -m SHA256SUMS
+shasum -a 256 --ignore-missing -c SHA256SUMS   # Linux: sha256sum
+```
+
+A new key comes from `minisign -G -W -p new.pub -s new.key`. Installed apps know only the old one, so release a version that has both in `PUBLIC_KEYS` (`src/release_signature.rs`), signed with the old key, before the secret is replaced.
 
 Docs: [principles](docs/APP_PRINCIPLES.md), [GPUI practices](docs/GPUI_STYLE_GUIDE.md), [plugins](docs/PLUGINS.md).
 

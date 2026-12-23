@@ -252,7 +252,7 @@ With `"permissions": ["app"]`:
 
 | Method | Params | Result |
 |---|---|---|
-| `app.checkUpdates` | | `app`: `{version, status, available?, error?}` (`status` is `upToDate`, `ready` or `failed`; `ready` means `available` is downloaded); `pi`: `{version, available?}` and `packages`: `[{source, name, current, available}]` when pi is installed. Shows the result in the window like "Check for Updates…". A found release downloads before the answer |
+| `app.checkUpdates` | | `app`: `{version, status, available?, error?}` (`status` is `upToDate`, `available`, `ready` or `failed`; `ready` means `available` is downloaded, `available` that it waits for the user to download it, because `auto_update` in settings.json is `ask` or `off`); `pi`: `{version, available?}` and `packages`: `[{source, name, current, available}]` when pi is installed. Shows the result in the window like "Check for Updates…". A found release downloads before the answer, unless it waits for the user |
 | `app.restart` | `force?` | `{restarting, update}`. Answers, then quits and starts the app again, installing a downloaded update (`update` is its version or `null`). Fails while pi works unless `force`. Plugins and session ids start over |
 
 ### JavaScript example

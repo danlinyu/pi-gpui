@@ -224,6 +224,22 @@ impl TextSelection {
         self.text.get(range).map(str::to_string)
     }
 
+    /// The selected text when it is on one line, to start a find with (as
+    /// Zed does).
+    pub fn find_seed(&self) -> Option<String> {
+        self.selected_text().filter(|text| !text.contains('\n'))
+    }
+
+    /// Where the selected text starts: its block and the offset in it. A
+    /// click alone selects nothing.
+    pub fn selection_start(&self) -> Option<(&SharedString, usize)> {
+        let range = self.range();
+        if range.is_empty() {
+            return None;
+        }
+        Some((self.block.as_ref()?, range.start))
+    }
+
     pub(crate) fn group_key(&self) -> Option<&str> {
         self.group.as_ref().map(|key| key.as_ref())
     }

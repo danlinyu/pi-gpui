@@ -143,6 +143,7 @@ hub-close-all-question = { $count ->
 
 hub-up-to-date = Pi GPUI { $version } está actualizado.
 hub-update-ready = Pi GPUI { $version } está listo: usa «Reiniciar para actualizar» en la barra de título.
+hub-update-available = Pi GPUI { $version } está disponible: haz clic en el aviso al pie del panel izquierdo para ver los cambios y descargarlo.
 hub-update-failed = No se pudo actualizar: { $error }
 hub-updated = Actualizado a Pi GPUI { $version } (desde { $previous }).
 hub-restart-question = pi sigue trabajando. ¿Reiniciar de todos modos?
@@ -575,6 +576,9 @@ file-source = Código
 file-wrap = Ajuste
 file-wrap-hint-on = Las líneas largas se ajustan
 file-wrap-hint-off = Las líneas largas se desplazan horizontalmente
+file-find-placeholder = Buscar en este archivo…
+file-find-count = { $current } de { $total }
+file-find-count-more = { $current } de { $total }+
 # { $count } is a number that picks the form; { $shown } is { $count }
 # written for reading: "1,204".
 file-status-lines = { $count ->
@@ -667,6 +671,12 @@ settings-code-font = Letra del código
 settings-code-font-about = Familia tipográfica de los bloques de código, la salida de las herramientas y el código en línea.
 settings-code-size = Tamaño del código
 settings-code-size-about = Tamaño del texto de los bloques de código en los mensajes y de los archivos abiertos.
+settings-updates = Actualizaciones
+settings-auto-update = Actualizaciones de la aplicación
+settings-auto-update-about = «Automático» descarga una versión nueva en segundo plano y tú reinicias cuando quieras. «Preguntar antes» avisa de que hay una y la descarga cuando haces clic. «Desactivado» solo busca cuando usas «Buscar actualizaciones», y también pregunta antes.
+settings-auto-update-auto = Automático
+settings-auto-update-ask = Preguntar antes
+settings-auto-update-off = Desactivado
 
 ## Settings: logging pi in to a model provider
 
@@ -727,6 +737,11 @@ piup-done-reloaded = { $label }: hecho. Se recargaron las sesiones abiertas.
 # Some sessions were reloaded; these were not, because pi is working in them.
 piup-done-reload = { $label }: hecho. Las sesiones en las que pi está trabajando mantienen la versión anterior hasta que las recargues (⌘⇧R).
 piup-failed = { $label }: falló: { $error }
+# The button next to the pi version, and how its check ended.
+piup-check = Buscar actualizaciones de pi y las extensiones
+piup-checking = Comprobando…
+piup-up-to-date = pi y las extensiones están actualizados.
+piup-check-failed = No se pudieron buscar actualizaciones: { $error }
 # In the title bar, when extensions have updates.
 piup-extensions = { $count ->
     [one] { $count } extensión
@@ -737,6 +752,12 @@ piup-updating-extensions = { $count ->
     [one] Actualizando { $count } extensión
    *[other] Actualizando { $count } extensiones
 }
+
+appup-available = Pi GPUI { $version } está disponible
+appup-title = Actualización de Pi GPUI
+appup-about = Se descarga en segundo plano. Cuando esté lista, aparecerá «Reiniciar para actualizar» en la barra de título.
+appup-download = Descargar
+appup-see-changes = Ver los cambios
 
 ## Running pi
 
@@ -779,6 +800,12 @@ update-could-not-replace = no se pudo reemplazar la aplicación: { $error }
 update-could-not-install = no se pudo instalar la actualización: { $error }
 update-app-has-no-name = la aplicación no tiene nombre
 update-missing-key = a la descarga le falta { $key }
+update-not-signed-by-developer = la actualización no está firmada por el desarrollador de Pi GPUI, así que no se instaló y se mantiene esta versión ({ $error })
+update-not-signed = Pi GPUI { $version } no tiene firma, así que no se instaló y se mantiene esta versión. Una versión nueva recibe su firma cuando terminan todas sus compilaciones.
+update-signature-not-valid = la firma de Pi GPUI { $version } no es válida, así que no se instaló y se mantiene esta versión
+update-signature-other-version = la firma de Pi GPUI { $version } es de la versión { $found }, así que no se instaló y se mantiene esta versión
+update-signature-other-file = la firma de la actualización no cubre { $file }, así que no se instaló y se mantiene esta versión
+update-download-changed = la descarga no es el archivo que se firmó, así que no se instaló y se mantiene esta versión
 
 ## Deleting a session file
 
@@ -887,8 +914,6 @@ chat-steer = Redirigir
 notify-needs-input = Esperando tu respuesta
 notify-needs-input-title = Esperando tu respuesta: { $title }
 notify-run-finished = Respuesta finalizada
-settings-auto-update = Actualizaciones automáticas
-settings-auto-update-about = Buscar y preparar actualizaciones en segundo plano. Las comprobaciones manuales siguen funcionando si está desactivado.
 settings-behavior = Comportamiento
 settings-notify-on-complete = Notificaciones al finalizar
 settings-notify-on-complete-about = Enviar una notificación de escritorio cuando termine una ejecución o necesite tu entrada mientras la ventana no esté activa.

@@ -1,9 +1,15 @@
 //! Updates, as in Zed: check GitHub Releases in the background, download and
-//! stage the new app, then offer "Restart to update" in the title bar.
+//! stage the new app, then offer "Restart to update" in the title bar. The
+//! `auto_update` setting can leave the download, or the checks too, to the
+//! user.
 //!
 //! Each release carries `pi-compat.json` (from `pi-gpui --pi-compat`) with
 //! the pi versions it supports. The updater offers the newest release that
 //! supports the installed pi; pi itself is never updated by the app.
+//!
+//! A release is offered only with a signature this app trusts, and a download
+//! is unpacked only when it is the file that was signed
+//! (`release_signature`). On macOS the app's code signature is checked too.
 //!
 //! Network and file work runs in background threads through tools that are
 //! always present (`curl`, plus `ditto` and `plutil` on macOS, `tar` on
@@ -20,9 +26,19 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use serde_json::Value;
 
 use crate::pi::Version;
+use crate::release_signature;
+use crate::settings::{AutoUpdate, Settings};
 
 pub const REPOSITORY: &str = "bytesbay/pi-gpui";
 const BUNDLE_ID: &str = "dev.pi-gpui.app";
+/// The code signature a macOS update must carry: the release's identifier,
+/// signed with a Developer ID certificate of the team that signs the
+/// releases (README "Signing"). The fields are Apple's: the anchor is
+/// Apple's root, the 6.1.13 extension marks a Developer ID Application
+/// certificate and `subject.OU` is the team.
+const CODE_REQUIREMENT: &str = "=identifier \"dev.pi-gpui.app\" and anchor apple generic \
+     and certificate leaf[field.1.2.840.113635.100.6.1.13] \
+     and certificate leaf[subject.OU] = \"G5K3YQC328\"";
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -30,6 +46,9 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub enum UpdateStatus {
     Idle,
     Checking,
+    /// Found, and not downloaded: `auto_update` leaves that to the user
+    /// ([`AutoUpdater::download_available`]).
+    Available(Version),
     Downloading(Version),
     /// Staged next to the running app; a restart swaps them.
     Ready(Version),
@@ -44,6 +63,10 @@ pub struct AutoUpdater {
     pi: Option<Version>,
     /// The running `.app`, `None` for development builds.
     bundle: Option<PathBuf>,
+    /// `auto_update` as it was when the background checks were (not) started.
+    setting: AutoUpdate,
+    /// The release that waits for the user to download it.
+    available: Option<SignedRelease>,
     /// The result of a check the user asked for, shown once by the hub.
     manual_result: Option<UpdateStatus>,
     manual: bool,
@@ -68,6 +91,8 @@ impl AutoUpdater {
                 current: pretend_version().unwrap_or_else(Version::app),
                 pi: None,
                 bundle,
+                setting: Settings::get(cx).auto_update,
+                available: None,
                 manual_result: None,
                 manual: false,
                 updated_from: remember_version(),
@@ -75,24 +100,38 @@ impl AutoUpdater {
                 _poll: Task::ready(()),
                 _check: Task::ready(()),
             };
-            if this.bundle.is_some() {
-                this._poll = cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
-                    let mut delay = FIRST_CHECK_DELAY;
-                    loop {
-                        cx.background_executor().timer(delay).await;
-                        if this
-                            .update(cx, |this: &mut Self, cx| this.check(false, cx))
-                            .is_err()
-                        {
-                            return;
-                        }
-                        delay = CHECK_INTERVAL;
-                    }
-                });
-            }
+            this.start_checks(FIRST_CHECK_DELAY, cx);
+            // A changed setting counts from now on, not from the next check.
+            cx.observe_global::<Settings>(|this: &mut Self, cx| {
+                let setting = Settings::get(cx).auto_update;
+                if this.setting != setting {
+                    this.setting = setting;
+                    this.start_checks(Duration::ZERO, cx);
+                }
+            })
+            .detach();
             this
         });
         cx.set_global(GlobalUpdater(updater));
+    }
+
+    /// Checks in the background, first after `delay` and then every
+    /// [`CHECK_INTERVAL`]; not at all with `"auto_update": "off"`.
+    fn start_checks(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        if self.bundle.is_none() || self.setting == AutoUpdate::Off {
+            self._poll = Task::ready(());
+            return;
+        }
+        self._poll = cx.spawn(async move |this, cx| {
+            let mut delay = delay;
+            loop {
+                cx.background_executor().timer(delay).await;
+                if this.update(cx, |this, cx| this.check(false, cx)).is_err() {
+                    return;
+                }
+                delay = CHECK_INTERVAL;
+            }
+        });
     }
 
     pub fn global(cx: &App) -> Entity<AutoUpdater> {
@@ -139,8 +178,11 @@ impl AutoUpdater {
         cx.notify();
     }
 
+    /// Looks for a newer release. With `"auto_update": "auto"` it is
+    /// downloaded; otherwise it is put on offer, also when the user asked for
+    /// the check.
     pub fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
-        if !manual && !crate::settings::Settings::get(cx).auto_update {
+        if !manual && Settings::get(cx).auto_update == AutoUpdate::Off {
             return;
         }
         if matches!(
@@ -164,39 +206,60 @@ impl AutoUpdater {
             return;
         };
         self.manual = manual;
-        self.status = UpdateStatus::Checking;
+        // An offer stays on screen while a background check looks again.
+        if manual || self.available.is_none() {
+            self.status = UpdateStatus::Checking;
+        }
         cx.notify();
 
         let current = self.current;
         let pi = self.pi;
-        let lookup = cx.background_spawn(async move { latest_release(current, pi) });
+        let lookup = cx.background_spawn(async move { latest_signed_release(current, pi) });
         self._check = cx.spawn(async move |this, cx| {
             let found = lookup.await;
-            let release = match found {
-                Ok(Some(release)) => release,
+            this.update(cx, |this, cx| match found {
+                Ok(Some(signed)) if Settings::get(cx).auto_update == AutoUpdate::Auto => {
+                    this.available = None;
+                    this.download(signed, bundle, cx);
+                }
+                Ok(Some(signed)) => {
+                    let version = signed.release.version;
+                    this.available = Some(signed);
+                    this.finish(UpdateStatus::Available(version), cx);
+                }
                 Ok(None) => {
-                    this.update(cx, |this, cx| this.finish(UpdateStatus::UpToDate, cx))
-                        .ok();
-                    return;
+                    this.available = None;
+                    this.finish(UpdateStatus::UpToDate, cx);
                 }
-                Err(error) => {
-                    this.update(cx, |this, cx| this.finish(UpdateStatus::Failed(error), cx))
-                        .ok();
-                    return;
-                }
-            };
-            let version = release.version;
-            this.update(cx, |this, cx| {
-                this.status = UpdateStatus::Downloading(version);
-                cx.notify();
+                Err(error) => this.finish(UpdateStatus::Failed(error), cx),
             })
             .ok();
-            let staged = cx
-                .background_spawn(async move { stage(&release, &bundle) })
-                .await;
+        });
+    }
+
+    /// Downloads the release on offer ([`UpdateStatus::Available`]).
+    pub fn download_available(&mut self, cx: &mut Context<Self>) {
+        let (Some(signed), Some(bundle)) = (self.available.clone(), self.bundle.clone()) else {
+            return;
+        };
+        // The user asked for it, so a failure is shown.
+        self.manual = true;
+        self.download(signed, bundle, cx);
+    }
+
+    fn download(&mut self, signed: SignedRelease, bundle: PathBuf, cx: &mut Context<Self>) {
+        let version = signed.release.version;
+        self.status = UpdateStatus::Downloading(version);
+        cx.notify();
+        let staging = cx.background_spawn(async move { stage(&signed, &bundle) });
+        self._check = cx.spawn(async move |this, cx| {
+            let staged = staging.await;
             this.update(cx, |this, cx| {
                 let status = match staged {
-                    Ok(()) => UpdateStatus::Ready(version),
+                    Ok(()) => {
+                        this.available = None;
+                        UpdateStatus::Ready(version)
+                    }
                     Err(error) => UpdateStatus::Failed(error),
                 };
                 this.finish(status, cx)
@@ -212,10 +275,14 @@ impl AutoUpdater {
         if std::mem::take(&mut self.manual) {
             self.report(status.clone(), cx);
         }
-        // A failed background check is retried later; it is not shown.
-        self.status = match status {
-            UpdateStatus::Failed(_) | UpdateStatus::UpToDate => UpdateStatus::Idle,
-            status => status,
+        self.status = match (status, &self.available) {
+            // What was on offer still is, so the user can try again.
+            (UpdateStatus::Failed(_), Some(signed)) => {
+                UpdateStatus::Available(signed.release.version)
+            }
+            // A failed background check is retried later; it is not shown.
+            (UpdateStatus::Failed(_) | UpdateStatus::UpToDate, _) => UpdateStatus::Idle,
+            (status, _) => status,
         };
         cx.notify();
     }
@@ -395,11 +462,77 @@ impl AutoUpdater {
     }
 }
 
+#[derive(Clone)]
 struct Release {
     version: Version,
     url: String,
     /// `pi-compat.json`, when the release has one.
     compat_url: Option<String>,
+}
+
+impl Release {
+    /// The URL of another asset of this release.
+    fn asset_url(&self, name: &str) -> String {
+        let base = self.url.rsplit_once('/').map_or("", |(base, _)| base);
+        format!("{base}/{name}")
+    }
+
+    fn asset(&self) -> &str {
+        self.url.rsplit_once('/').map_or("", |(_, asset)| asset)
+    }
+}
+
+/// A release with a signature this app trusts.
+#[derive(Clone)]
+struct SignedRelease {
+    release: Release,
+    /// What the signature says the SHA-256 of the download is.
+    sha256: String,
+}
+
+/// The newest release that is newer than `current` and supports `pi`, once
+/// its signature is checked. Fails for a release without a valid one.
+fn latest_signed_release(
+    current: Version,
+    pi: Option<Version>,
+) -> Result<Option<SignedRelease>, String> {
+    let Some(release) = latest_release(current, pi)? else {
+        return Ok(None);
+    };
+    let signature_url = release.asset_url(release_signature::SIGNATURE_FILE);
+    if !exists(&signature_url, current)? {
+        return Err(t!("update-not-signed", version = release.version));
+    }
+    let signature = fetch(&signature_url, current)?;
+    let sums = fetch(&release.asset_url(release_signature::SUMS_FILE), current)?;
+    let sha256 = release_signature::signed_sha256(
+        &sums,
+        &signature,
+        release.asset(),
+        release.version,
+        current,
+    )?;
+    Ok(Some(SignedRelease { release, sha256 }))
+}
+
+/// The page that says what is new in `version`.
+pub fn release_notes_url(version: Version) -> String {
+    format!("{}/tag/v{version}", releases_url())
+}
+
+/// Where the releases are.
+fn releases_url() -> String {
+    test_releases_url().unwrap_or_else(|| format!("https://github.com/{REPOSITORY}/releases"))
+}
+
+/// Testing aid: a debug build takes the releases from `PI_GPUI_UPDATE_URL`,
+/// a server that answers like github.com, and then updates a bundle with any
+/// identifier.
+fn test_releases_url() -> Option<String> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var("PI_GPUI_UPDATE_URL").ok()
 }
 
 /// How many newer releases are tried, newest first, to find one that
@@ -420,7 +553,7 @@ fn latest_release(current: Version, pi: Option<Version>) -> Result<Option<Releas
     let Some(version) = Version::find_in(&tag).filter(|version| *version > current) else {
         return Ok(None);
     };
-    let base = format!("https://github.com/{REPOSITORY}/releases/download/{tag}");
+    let base = format!("{}/download/{tag}", releases_url());
     let release = Release {
         version,
         url: format!(
@@ -462,7 +595,7 @@ fn latest_tag(current: Version) -> Result<Option<String>, String> {
         ])
         .args(["--max-time", "30"])
         .args(["-H", &format!("User-Agent: pi-gpui/{current}")])
-        .arg(format!("https://github.com/{REPOSITORY}/releases/latest"));
+        .arg(format!("{}/latest", releases_url()));
     crate::platform::hide_console(&mut command);
     let output = command
         .output()
@@ -485,7 +618,7 @@ fn parse_latest_tag(output: &str) -> Result<Option<String>, String> {
         "404" => Ok(None),
         "403" | "429" => Err(t!("update-rate-limited")),
         "301" | "302" => {
-            let prefix = format!("https://github.com/{REPOSITORY}/releases/tag/");
+            let prefix = format!("{}/tag/", releases_url());
             let tag = redirect.strip_prefix(prefix.as_str()).unwrap_or_default();
             if tag.is_empty() || tag.contains('/') {
                 let error = if redirect.is_empty() {
@@ -619,8 +752,8 @@ fn asset_suffix_for(os: &str, arch: &str) -> String {
     }
 }
 
-/// Published releases newer than `current` with an asset ending in `suffix`,
-/// newest first.
+/// Published and signed releases newer than `current` with an asset ending in
+/// `suffix`, newest first.
 fn newer_releases(releases: &Value, current: Version, suffix: &str) -> Vec<Release> {
     let mut found: Vec<Release> = releases
         .as_array()
@@ -643,6 +776,8 @@ fn newer_releases(releases: &Value, current: Version, suffix: &str) -> Vec<Relea
                     .and_then(|asset| asset["browser_download_url"].as_str())
                     .map(str::to_string)
             };
+            // Not signed (yet): there is nothing to install.
+            asset_url(&|name| name == release_signature::SIGNATURE_FILE)?;
             Some(Release {
                 version,
                 url: asset_url(&|name| name.ends_with(suffix))?,
@@ -667,7 +802,8 @@ fn release_supports(compat: &Value, pi: Version) -> bool {
 
 /// Downloads and unpacks the release, checks it, and copies it next to the
 /// running app (same volume, so the restart is two renames).
-fn stage(release: &Release, bundle: &Path) -> Result<(), String> {
+fn stage(signed: &SignedRelease, bundle: &Path) -> Result<(), String> {
+    let release = &signed.release;
     let cache = crate::sessions::app_cache_directory()
         .ok_or(t!("update-no-home"))?
         .join("updates")
@@ -679,6 +815,11 @@ fn stage(release: &Release, bundle: &Path) -> Result<(), String> {
         .args(["-fsSL", "--max-time", "900", "-o"])
         .arg(&archive)
         .arg(&release.url))?;
+    // Before anything reads the archive.
+    if let Err(error) = release_signature::check_sha256(&archive, &signed.sha256) {
+        let _ = std::fs::remove_dir_all(&cache);
+        return Err(error);
+    }
     let unpacked = cache.join("unpacked");
     if cfg!(target_os = "windows") {
         return stage_windows(release, bundle, &archive, &unpacked, &cache);
@@ -709,6 +850,8 @@ fn stage(release: &Release, bundle: &Path) -> Result<(), String> {
             found = version
         ));
     }
+    // Info.plist says what any app can say; the signature says who made it.
+    verify_code_signature(&app)?;
 
     let staged = staged_path(bundle)?;
     let _ = std::fs::remove_dir_all(&staged);
@@ -838,6 +981,14 @@ fn swap_in_staged(bundle: &Path) -> Result<PathBuf, String> {
     if !staged.is_dir() {
         return Err(t!("update-download-gone"));
     }
+    // The staged app sat in a folder others may write to since it was
+    // checked. A tenth of a second at the moment the app quits anyway.
+    if cfg!(target_os = "macos")
+        && let Err(error) = verify_code_signature(&staged)
+    {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(error);
+    }
     let old = bundle.with_file_name(format!(
         ".{}.old",
         bundle
@@ -860,6 +1011,16 @@ fn staged_path(bundle: &Path) -> Result<PathBuf, String> {
         .and_then(|name| name.to_str())
         .ok_or(t!("update-app-has-no-name"))?;
     Ok(bundle.with_file_name(format!(".{name}.update")))
+}
+
+/// macOS: `app` is signed by the developer of the releases
+/// ([`CODE_REQUIREMENT`]), and no file in it changed since.
+fn verify_code_signature(app: &Path) -> Result<(), String> {
+    let mut command = Command::new("codesign");
+    command
+        .args(["--verify", "--deep", "--strict", "-R", CODE_REQUIREMENT])
+        .arg(app);
+    run(&mut command).map_err(|error| t!("update-not-signed-by-developer", error = error))
 }
 
 fn plist_value(plist: &Path, key: &str) -> Result<String, String> {
@@ -910,7 +1071,7 @@ fn bundle_of(executable: &Path) -> Option<PathBuf> {
     // A local build is another app ("Pi GPUI Dev", see script/bundle.sh): a
     // release put in its place would be the release under the wrong name.
     let identifier = plist_value(&contents.join("Info.plist"), "CFBundleIdentifier").ok()?;
-    (identifier == BUNDLE_ID).then(|| bundle.to_path_buf())
+    (identifier == BUNDLE_ID || test_releases_url().is_some()).then(|| bundle.to_path_buf())
 }
 
 /// Testing aid: `PI_GPUI_PRETEND_VERSION=1.4.0` makes the app believe it is
@@ -999,6 +1160,10 @@ mod tests {
                         "name": "pi-compat.json",
                         "browser_download_url": format!("https://example.com/{tag}.json"),
                     },
+                    {
+                        "name": "SHA256SUMS.minisig",
+                        "browser_download_url": format!("https://example.com/{tag}.minisig"),
+                    },
                 ],
             })
         };
@@ -1062,6 +1227,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// An app with the release's identifier that someone else signed (here
+    /// ad hoc) is not an update.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_signed_by_someone_else_is_refused() {
+        let root = std::env::temp_dir().join(format!("pi-gpui-codesign-{}", std::process::id()));
+        let app = root.join("Pi GPUI.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+                 <key>CFBundleIdentifier</key><string>{BUNDLE_ID}</string>\
+                 <key>CFBundleExecutable</key><string>pi-gpui</string></dict></plist>"
+            ),
+        )
+        .unwrap();
+        std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/pi-gpui")).unwrap();
+        // Unsigned, then signed ad hoc under the release's identifier.
+        assert!(verify_code_signature(&app).is_err());
+        run(Command::new("codesign")
+            .args(["--force", "--sign", "-", "--identifier", BUNDLE_ID])
+            .arg(&app))
+        .unwrap();
+        run(Command::new("codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(&app))
+        .unwrap();
+        assert!(verify_code_signature(&app).is_err());
+
+        // Put in place of a staged update, it does not replace the app.
+        let bundle = root.join("installed/Pi GPUI.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let staged = staged_path(&bundle).unwrap();
+        std::fs::rename(&app, &staged).unwrap();
+        assert!(swap_in_staged(&bundle).is_err());
+        assert!(bundle.is_dir());
+        assert!(!staged.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The installed release passes; run with `cargo test -- --ignored` on a
+    /// Mac with Pi GPUI in /Applications.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs Pi GPUI in /Applications"]
+    fn the_installed_release_is_signed_by_its_developer() {
+        assert_eq!(
+            verify_code_signature(Path::new("/Applications/Pi GPUI.app")),
+            Ok(())
+        );
+    }
+
     #[test]
     fn newer_published_releases_newest_first() {
         let found = newer_releases(&releases(), version("0.1.0"), "-aarch64.zip");
@@ -1077,6 +1295,13 @@ mod tests {
         );
         assert!(newer_releases(&releases(), version("0.1.0"), "-x86_64.zip").is_empty());
         assert!(newer_releases(&releases(), version("0.2.1"), "-aarch64.zip").is_empty());
+
+        // A release without a signature is passed over.
+        let mut unsigned = releases();
+        unsigned[1]["assets"].as_array_mut().unwrap().pop();
+        let found = newer_releases(&unsigned, version("0.1.0"), "-aarch64.zip");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].version, version("0.2.0"));
     }
 
     /// Asks github.com for real; run with `cargo test -- --ignored`.

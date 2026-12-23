@@ -137,6 +137,7 @@ hub-close-all-question = pi 正在 { $count } 个会话中工作。仍要全部�
 
 hub-up-to-date = Pi GPUI { $version } 已是最新版本。
 hub-update-ready = Pi GPUI { $version } 已就绪：请点按标题栏中的“重启以更新”。
+hub-update-available = Pi GPUI { $version } 可以更新了：点按左侧面板底部的提示，查看更新内容并下载。
 hub-update-failed = 更新失败：{ $error }
 hub-updated = 已更新到 Pi GPUI { $version }（原版本 { $previous }）。
 hub-restart-question = pi 仍在工作。仍要重启吗？
@@ -537,6 +538,9 @@ file-source = 源码
 file-wrap = 自动换行
 file-wrap-hint-on = 长行会自动换行
 file-wrap-hint-off = 长行可横向滚动
+file-find-placeholder = 在此文件中查找…
+file-find-count = { $current } / { $total }
+file-find-count-more = { $current } / { $total }+
 # { $count } is a number that picks the form; { $shown } is { $count }
 # written for reading: "1,204".
 file-status-lines = { $shown } 行
@@ -623,6 +627,12 @@ settings-code-font = 代码字体
 settings-code-font-about = 代码块、工具输出和行内代码使用的字体。
 settings-code-size = 代码字号
 settings-code-size-about = 消息中代码块和已打开文件的文字大小。
+settings-updates = 更新
+settings-auto-update = 应用更新
+settings-auto-update-about = “自动”会在后台下载新版本，由你决定何时重启。“先询问”会提示有新版本，点按后才下载。“关闭”只在你使用“检查更新”时才查找，找到后也会先询问。
+settings-auto-update-auto = 自动
+settings-auto-update-ask = 先询问
+settings-auto-update-off = 关闭
 
 ## Settings: logging pi in to a model provider
 
@@ -683,10 +693,21 @@ piup-done-reloaded = { $label }：完成。已重新加载打开的会话。
 # Some sessions were reloaded; these were not, because pi is working in them.
 piup-done-reload = { $label }：完成。pi 正在工作的会话在重新加载（⌘⇧R）之前仍使用旧版本。
 piup-failed = { $label }失败：{ $error }
+# The button next to the pi version, and how its check ended.
+piup-check = 检查 pi 和扩展的更新
+piup-checking = 正在检查…
+piup-up-to-date = pi 和扩展已是最新版本。
+piup-check-failed = 无法检查更新：{ $error }
 # In the title bar, when extensions have updates.
 piup-extensions = { $count } 个扩展
 piup-update-all = 全部更新（{ $count }）
 piup-updating-extensions = 正在更新 { $count } 个扩展
+
+appup-available = Pi GPUI { $version } 可以更新
+appup-title = Pi GPUI 更新
+appup-about = 更新会在后台下载。准备好后，标题栏中会出现“重启以更新”。
+appup-download = 下载
+appup-see-changes = 查看更新内容
 
 ## Running pi
 
@@ -729,6 +750,12 @@ update-could-not-replace = 无法替换应用：{ $error }
 update-could-not-install = 无法安装更新：{ $error }
 update-app-has-no-name = 应用没有名称
 update-missing-key = 下载的应用中没有 { $key }
+update-not-signed-by-developer = 更新不是由 Pi GPUI 的开发者签名的，因此没有安装，当前版本保持不变（{ $error }）
+update-not-signed = Pi GPUI { $version } 没有签名，因此没有安装，当前版本保持不变。新版本在全部构建完成后才会获得签名。
+update-signature-not-valid = Pi GPUI { $version } 的签名无效，因此没有安装，当前版本保持不变
+update-signature-other-version = Pi GPUI { $version } 的签名属于版本 { $found }，因此没有安装，当前版本保持不变
+update-signature-other-file = 更新的签名不包含 { $file }，因此没有安装，当前版本保持不变
+update-download-changed = 下载的文件不是已签名的文件，因此没有安装，当前版本保持不变
 
 ## Deleting a session file
 
@@ -821,8 +848,6 @@ chat-steer = 引导
 notify-needs-input = 正在等待你的输入
 notify-needs-input-title = 正在等待你的输入：{ $title }
 notify-run-finished = 已完成回复
-settings-auto-update = 自动更新
-settings-auto-update-about = 在后台检查并预下载上游应用更新。关闭后仍可手动检查更新。
 settings-behavior = 行为
 settings-notify-on-complete = 完成通知
 settings-notify-on-complete-about = 当窗口未聚焦时，在运行完成或需要输入时发送桌面通知。

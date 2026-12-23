@@ -154,6 +154,7 @@ hub-close-all-question = { $count ->
 
 hub-up-to-date = Pi GPUI { $version } is up to date.
 hub-update-ready = Pi GPUI { $version } is ready: use "Restart to update" in the title bar.
+hub-update-available = Pi GPUI { $version } is available: click it at the bottom of the left panel to see the changes and download it.
 hub-update-failed = Update failed: { $error }
 hub-updated = Updated to Pi GPUI { $version } (from { $previous }).
 hub-restart-question = pi is still working. Restart anyway?
@@ -586,6 +587,9 @@ file-source = Source
 file-wrap = Wrap
 file-wrap-hint-on = Long lines wrap
 file-wrap-hint-off = Long lines scroll sideways
+file-find-placeholder = Find in this file…
+file-find-count = { $current } of { $total }
+file-find-count-more = { $current } of { $total }+
 # { $count } is a number that picks the form; { $shown } is { $count }
 # written for reading: "1,204".
 file-status-lines = { $count ->
@@ -678,6 +682,12 @@ settings-code-font = Code font
 settings-code-font-about = Font family of code blocks, tool output and inline code.
 settings-code-size = Code size
 settings-code-size-about = Text size of code blocks in messages and of open files.
+settings-updates = Updates
+settings-auto-update = App updates
+settings-auto-update-about = Automatic downloads a new version in the background; you restart when you like. Ask first shows that there is one and downloads it when you click. Off only looks when you use Check for Updates, and then asks too.
+settings-auto-update-auto = Automatic
+settings-auto-update-ask = Ask first
+settings-auto-update-off = Off
 
 ## Settings: logging pi in to a model provider
 
@@ -738,6 +748,11 @@ piup-done-reloaded = { $label }: done. Open sessions were reloaded.
 # Some sessions were reloaded; these were not, because pi is working in them.
 piup-done-reload = { $label }: done. Sessions where pi is working keep the previous version until you reload them (⌘⇧R).
 piup-failed = { $label } failed: { $error }
+# The button next to the pi version, and how its check ended.
+piup-check = Check pi and extensions for updates
+piup-checking = Checking…
+piup-up-to-date = pi and its extensions are up to date.
+piup-check-failed = Could not check for updates: { $error }
 # In the title bar, when extensions have updates.
 piup-extensions = { $count ->
     [one] { $count } extension
@@ -748,6 +763,12 @@ piup-updating-extensions = { $count ->
     [one] Updating { $count } extension
    *[other] Updating { $count } extensions
 }
+
+appup-available = Pi GPUI { $version } is available
+appup-title = Pi GPUI update
+appup-about = It downloads in the background. When it is ready, "Restart to update" appears in the title bar.
+appup-download = Download
+appup-see-changes = See the changes
 
 ## Running pi
 
@@ -790,6 +811,12 @@ update-could-not-replace = could not replace the app: { $error }
 update-could-not-install = could not install the update: { $error }
 update-app-has-no-name = the app has no name
 update-missing-key = the download has no { $key }
+update-not-signed-by-developer = the update is not signed by the developer of Pi GPUI, so it was not installed and this version stays ({ $error })
+update-not-signed = Pi GPUI { $version } has no signature, so it was not installed and this version stays. A new release gets its signature when all of its builds are done.
+update-signature-not-valid = the signature of Pi GPUI { $version } is not valid, so it was not installed and this version stays
+update-signature-other-version = the signature of Pi GPUI { $version } is for version { $found }, so it was not installed and this version stays
+update-signature-other-file = the signature of the update does not cover { $file }, so it was not installed and this version stays
+update-download-changed = the download is not the file that was signed, so it was not installed and this version stays
 
 ## Deleting a session file
 
@@ -899,8 +926,6 @@ chat-steer = Steer
 notify-needs-input = Waiting for your input
 notify-needs-input-title = Waiting for your input: { $title }
 notify-run-finished = Finished responding
-settings-auto-update = Automatic updates
-settings-auto-update-about = Check for and stage upstream app updates in the background. Manual checks still work when off.
 settings-behavior = Behavior
 settings-notify-on-complete = Completion notifications
 settings-notify-on-complete-about = Send a desktop notification when a run finishes or needs input while the window is unfocused.
