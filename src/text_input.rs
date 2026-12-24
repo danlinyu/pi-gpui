@@ -20,6 +20,7 @@ use gpui::{
 use unicode_segmentation::*;
 
 use crate::attachments::{self, Attachment, AttachmentKind};
+use crate::drafts::Draft;
 use crate::ui::{ActiveTheme as _, ui_px};
 
 pub const KEY_CONTEXT: &str = "TextInput";
@@ -317,6 +318,16 @@ impl TextLayout {
         self.text_offset(self.line_starts[index] + local.min(line.len()))
     }
 
+    /// The character under `position`, `None` beside or below the text.
+    pub(crate) fn character_at_position(&self, position: Point<Pixels>) -> Option<usize> {
+        let index = self.line_tops.iter().rposition(|top| *top <= position.y)?;
+        let position = point(position.x, position.y - self.line_tops[index]);
+        let local = self.lines[index]
+            .index_for_position(position, self.line_height)
+            .ok()?;
+        Some(self.text_offset(self.line_starts[index] + local))
+    }
+
     /// Start and end of the visual (wrapped) row containing `offset`.
     fn visual_row(&self, offset: usize) -> Range<usize> {
         let y = self.position_for_offset(offset).y + self.line_height / 2.;
@@ -530,6 +541,28 @@ impl TextInput {
             text.replace_range(range, &path);
         }
         text
+    }
+
+    /// The text with the files behind its chips, to be put back later.
+    pub fn draft(&self) -> Draft {
+        Draft {
+            text: self.content.clone(),
+            attachments: self
+                .chips()
+                .into_iter()
+                .map(|(_, index)| self.attachments[index].clone())
+                .collect(),
+        }
+    }
+
+    /// Puts a draft into a field nobody has typed in yet, cursor at the end.
+    /// Undo does not go back past it.
+    pub fn set_draft(&mut self, draft: Draft, cx: &mut Context<Self>) {
+        self.attachments = draft.attachments;
+        self.content = draft.text;
+        let end = self.content.len();
+        self.select_range(end..end, false);
+        cx.notify();
     }
 
     /// Adds files (pasted, dropped or picked) as chips at the cursor.

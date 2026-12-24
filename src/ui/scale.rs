@@ -177,6 +177,11 @@ mod tests {
             "code size: the line numbers beside the code",
         ),
         (
+            "src/file_view.rs",
+            ".h(deleted_height)",
+            "code size: the mark of deleted lines between two lines of code",
+        ),
+        (
             "src/terminal.rs",
             ".text_size(px(font_size))",
             "code size: integrated terminal grid",

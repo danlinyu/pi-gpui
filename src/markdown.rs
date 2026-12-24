@@ -344,6 +344,7 @@ impl Builder {
                 color: None,
                 background: None,
                 link: self.links.last().cloned(),
+                mention: None,
             }
         };
         let start = self.inline.text.len();

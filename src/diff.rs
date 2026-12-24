@@ -1056,17 +1056,8 @@ fn load_changes(workspace: &Path) -> Result<Option<Changes>, String> {
         .ok()
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty());
-    // A fresh repository has no HEAD yet: compare with the empty tree.
-    let (has_head, base) = match git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
-        Ok(_) => (true, "HEAD".to_string()),
-        Err(_) => (
-            false,
-            git(&root, &["hash-object", "-t", "tree", "/dev/null"])
-                .map_err(GitError::message)?
-                .trim()
-                .to_string(),
-        ),
-    };
+    let base = head_base(&root).map_err(GitError::message)?;
+    let has_head = base == "HEAD";
     let status_out = git(
         &root,
         &[
@@ -1079,7 +1070,6 @@ fn load_changes(workspace: &Path) -> Result<Option<Changes>, String> {
     )
     .unwrap_or_default();
     let stage_map = parse_porcelain_z(&status_out);
-
     let diff = git(
         &root,
         &[
@@ -1259,6 +1249,168 @@ pub(crate) fn suggest_commit_message(files: &[FileDiff]) -> String {
         [first, ..] => format!("{kind}: {verb} {first} and {} more files", names.len() - 1),
         [] => String::new(),
     }
+}
+
+/// What to diff against: HEAD, or the empty tree in a fresh repository.
+fn head_base(root: &Path) -> Result<String, GitError> {
+    match git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
+        Ok(_) => Ok("HEAD".to_string()),
+        Err(_) => Ok(git(root, &["hash-object", "-t", "tree", "/dev/null"])?
+            .trim()
+            .to_string()),
+    }
+}
+
+/// A change of one kind since HEAD, as lines of the new file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Changed,
+    Deleted,
+}
+
+/// One hunk of a file's diff since HEAD. `first_line` is the 1-based new-file
+/// line the hunk starts at; a deletion sits at the boundary before that line.
+/// `lines` is the number of changed new lines, or deleted old lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeBlock {
+    pub first_line: u32,
+    pub lines: u32,
+    pub kind: ChangeKind,
+}
+
+/// Reads the `@@ -old +new @@` hunk headers of a `-U0` diff.
+pub fn parse_change_blocks(patch: &str) -> Vec<ChangeBlock> {
+    let mut blocks = Vec::new();
+    for line in patch.lines() {
+        let Some(rest) = line.strip_prefix("@@ ") else {
+            continue;
+        };
+        let Some((old, rest)) = rest.split_once(' ') else {
+            continue;
+        };
+        let Some((new, _)) = rest.split_once(' ') else {
+            continue;
+        };
+        let Some((_, old_len)) = parse_range(old.strip_prefix('-')) else {
+            continue;
+        };
+        let Some((new_start, new_len)) = parse_range(new.strip_prefix('+')) else {
+            continue;
+        };
+        let block = match (old_len, new_len) {
+            (0, lines) => ChangeBlock {
+                first_line: new_start,
+                lines,
+                kind: ChangeKind::Added,
+            },
+            (lines, 0) => ChangeBlock {
+                first_line: new_start + 1,
+                lines,
+                kind: ChangeKind::Deleted,
+            },
+            (_, lines) => ChangeBlock {
+                first_line: new_start,
+                lines,
+                kind: ChangeKind::Changed,
+            },
+        };
+        blocks.push(block);
+    }
+    blocks
+}
+
+/// `5,3` as `(5, 3)`; a range without a count has one line, unless it starts at 0.
+fn parse_range(range: Option<&str>) -> Option<(u32, u32)> {
+    let range = range?;
+    let (start, len) = match range.split_once(',') {
+        Some((start, len)) => (start, Some(len)),
+        None => (range, None),
+    };
+    let start: u32 = start.parse().ok()?;
+    let len = match len {
+        Some(len) => len.parse().ok()?,
+        None => u32::from(start > 0),
+    };
+    Some((start, len))
+}
+
+/// The log git appends to whenever HEAD of the file's repository moves (a
+/// commit, a checkout, a reset), or `None` outside a repository.
+pub fn head_log(file: &Path) -> Option<PathBuf> {
+    let (directory, _) = location(file)?;
+    let git_directory = file_git(&directory, &["rev-parse", "--absolute-git-dir"]).ok()?;
+    Some(Path::new(git_directory.trim_end_matches(['\n', '\r'])).join("logs/HEAD"))
+}
+
+/// The changes since HEAD of a file with `line_count` lines, from top to
+/// bottom. Empty when it is unchanged, ignored, binary or not in a work tree.
+pub fn file_changes(file: &Path, line_count: u32) -> Vec<ChangeBlock> {
+    let Some((directory, name)) = location(file) else {
+        return Vec::new();
+    };
+    let Ok(base) = head_base(&directory) else {
+        return Vec::new();
+    };
+    let Ok(patch) = file_git(
+        &directory,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            // Its output has other line numbers than the file.
+            "--no-textconv",
+            "--inter-hunk-context=0",
+            "-U0",
+            &base,
+            "--",
+            &name,
+        ],
+    ) else {
+        return Vec::new();
+    };
+    let blocks = parse_change_blocks(&patch);
+    if !blocks.is_empty() {
+        return blocks;
+    }
+    let untracked = file_git(
+        &directory,
+        &["ls-files", "--others", "--exclude-standard", "--", &name],
+    )
+    .is_ok_and(|output| !output.is_empty());
+    if !untracked {
+        return Vec::new();
+    }
+    vec![ChangeBlock {
+        first_line: 1,
+        lines: line_count,
+        kind: ChangeKind::Added,
+    }]
+}
+
+/// The folder and name of a file behind any symlinks. Git runs in that folder,
+/// so a file outside the project is compared in its own repository.
+fn location(file: &Path) -> Option<(PathBuf, String)> {
+    let file = file.canonicalize().ok()?;
+    let name = file.file_name()?.to_str()?.to_string();
+    Some((file.parent()?.to_path_buf(), name))
+}
+
+/// Git for one open file. It runs on its own while pi works in the same
+/// repository, so it takes no locks. As in Zed, no fsmonitor hook is started.
+fn file_git(directory: &Path, arguments: &[&str]) -> Result<String, GitError> {
+    let mut all = vec![
+        "--no-optional-locks",
+        // `[id].tsx` is a name, not a pattern.
+        "--literal-pathspecs",
+        "-c",
+        "core.fsmonitor=false",
+        // Keeps the patch small when HEAD has a huge version of the file.
+        "-c",
+        "core.bigFileThreshold=16m",
+    ];
+    all.extend(arguments);
+    git(directory, &all)
 }
 
 enum GitError {
@@ -1510,6 +1662,241 @@ mod tests {
         assert!(keyword(1, "fn"));
         assert!(keyword(2, "let"));
         assert!(keyword(3, "\"two\""));
+    }
+
+    #[test]
+    fn parses_change_blocks_from_zero_context_hunks() {
+        let patch = "\
+diff --git a/f.txt b/f.txt
+index 1111111..2222222 100644
+--- a/f.txt
++++ b/f.txt
+@@ -5,3 +5,2 @@ fn main() {
+-old
+-other
++new
+@@ -11,0 +11,2 @@
++added
++lines
+@@ -20,2 +19,0 @@
+-bye
+-gone
+\\ No newline at end of file
+";
+        let blocks = parse_change_blocks(patch);
+        assert_eq!(
+            blocks,
+            [
+                ChangeBlock {
+                    first_line: 5,
+                    lines: 2,
+                    kind: ChangeKind::Changed,
+                },
+                ChangeBlock {
+                    first_line: 11,
+                    lines: 2,
+                    kind: ChangeKind::Added,
+                },
+                ChangeBlock {
+                    first_line: 20,
+                    lines: 2,
+                    kind: ChangeKind::Deleted,
+                },
+            ]
+        );
+        assert_eq!(
+            parse_change_blocks("@@ -0,0 +1,3 @@\n+a\n+b\n+c\n"),
+            [ChangeBlock {
+                first_line: 1,
+                lines: 3,
+                kind: ChangeKind::Added,
+            }]
+        );
+        assert_eq!(
+            parse_change_blocks("@@ -1 +1 @@\nx\n"),
+            [ChangeBlock {
+                first_line: 1,
+                lines: 1,
+                kind: ChangeKind::Changed,
+            }]
+        );
+        assert_eq!(
+            parse_change_blocks("@@ -1,5 +0,0 @@\n-a\n"),
+            [ChangeBlock {
+                first_line: 1,
+                lines: 5,
+                kind: ChangeKind::Deleted,
+            }]
+        );
+        assert!(parse_change_blocks("no hunks here\n+not a header\n").is_empty());
+    }
+
+    /// A new empty folder for a test, removed again when dropped.
+    struct TestFolder(PathBuf);
+
+    impl TestFolder {
+        fn new(name: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos());
+            let path =
+                std::env::temp_dir().join(format!("pi-gpui-{name}-{}-{nanos}", std::process::id()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        }
+
+        fn git(&self, arguments: &[&str]) {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(&self.0)
+                .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+                .args(["-c", "commit.gpgSign=false"])
+                .args(arguments)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{arguments:?}: {output:?}");
+        }
+    }
+
+    impl Drop for TestFolder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn block(kind: ChangeKind, first_line: u32, lines: u32) -> ChangeBlock {
+        ChangeBlock {
+            first_line,
+            lines,
+            kind,
+        }
+    }
+
+    #[test]
+    fn file_changes_reads_tracked_untracked_and_ignored_files() {
+        use ChangeKind::{Added, Changed, Deleted};
+        let repo = TestFolder::new("file-changes");
+        repo.git(&["init", "-q"]);
+        let file = repo.write("src/f.txt", "1\n2\n3\n4\n5\n");
+        // Nothing is committed yet, so every line is new.
+        assert_eq!(file_changes(&file, 5), [block(Added, 1, 5)]);
+        repo.git(&["add", "."]);
+        assert_eq!(file_changes(&file, 5), [block(Added, 1, 5)]);
+        repo.git(&["commit", "-qm", "init"]);
+        assert_eq!(file_changes(&file, 5), []);
+
+        repo.write("src/f.txt", "1\n2\nX\n4\n");
+        assert_eq!(
+            file_changes(&file, 4),
+            [block(Changed, 3, 1), block(Deleted, 5, 1)]
+        );
+        // Staged changes are changes since HEAD too.
+        repo.git(&["add", "."]);
+        assert_eq!(file_changes(&file, 4).len(), 2);
+
+        let new = repo.write("new/new.txt", "a\nb\n");
+        assert_eq!(file_changes(&new, 2), [block(Added, 1, 2)]);
+        repo.write(".gitignore", "ignored.txt\n");
+        let ignored = repo.write("ignored.txt", "x\n");
+        assert_eq!(file_changes(&ignored, 1), []);
+
+        let outside = TestFolder::new("file-changes-outside");
+        let outside = outside.write("f.txt", "x\n");
+        assert_eq!(file_changes(&outside, 1), []);
+        assert_eq!(head_log(&outside), None);
+        assert_eq!(file_changes(&repo.0.join("missing.txt"), 1), []);
+    }
+
+    #[test]
+    fn file_changes_takes_the_name_literally() {
+        let repo = TestFolder::new("file-changes-names");
+        repo.git(&["init", "-q"]);
+        // As a pattern `[id].txt` would match `i.txt` as well.
+        let names = ["[id].txt", "i.txt", "-dash.txt", "żółw 🐢.txt"];
+        for name in names {
+            repo.write(name, "1\n2\n3\n");
+        }
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "init"]);
+        repo.write("i.txt", "changed\n2\n3\n");
+        for name in ["[id].txt", "-dash.txt", "żółw 🐢.txt"] {
+            assert_eq!(file_changes(&repo.0.join(name), 3), [], "{name}");
+            let file = repo.write(name, "1\n2\nX\n");
+            assert_eq!(
+                file_changes(&file, 3),
+                [block(ChangeKind::Changed, 3, 1)],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn file_changes_ignores_diff_settings_and_helpers_of_the_repository() {
+        let repo = TestFolder::new("file-changes-config");
+        repo.git(&["init", "-q"]);
+        repo.write(".gitattributes", "*.txt diff=custom\n");
+        let file = repo.write("f.txt", "1\n2\n3\n4\n5\n");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "init"]);
+        for (key, value) in [
+            ("diff.interHunkContext", "10"),
+            ("diff.custom.textconv", "echo converted; false"),
+            ("diff.custom.command", "false"),
+            ("diff.external", "false"),
+            ("core.fsmonitor", "touch fsmonitor-ran; false"),
+            ("color.diff", "always"),
+        ] {
+            repo.git(&["config", key, value]);
+        }
+        repo.write("f.txt", "X\n2\n3\n4\nX\n");
+        assert_eq!(
+            file_changes(&file, 5),
+            [
+                block(ChangeKind::Changed, 1, 1),
+                block(ChangeKind::Changed, 5, 1)
+            ]
+        );
+        assert!(!repo.0.join("fsmonitor-ran").exists());
+    }
+
+    #[test]
+    fn head_log_changes_with_a_commit_in_a_linked_worktree() {
+        let repo = TestFolder::new("head-log");
+        repo.git(&["init", "-q"]);
+        repo.write("f.txt", "1\n");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "init"]);
+        repo.git(&["worktree", "add", "-q", "linked"]);
+        let linked = TestFolder(repo.0.join("linked"));
+        let file = linked.write("f.txt", "2\n");
+        let log = head_log(&file).unwrap();
+        assert_ne!(Some(&log), head_log(&repo.0.join("f.txt")).as_ref());
+        let before = fs::metadata(&log).unwrap().len();
+        linked.git(&["commit", "-qam", "second"]);
+        assert!(fs::metadata(&log).unwrap().len() > before);
+        assert_eq!(file_changes(&file, 1), []);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_changes_follows_a_link_into_another_repository() {
+        let repo = TestFolder::new("file-changes-link");
+        repo.git(&["init", "-q"]);
+        let target = repo.write("f.txt", "1\n2\n");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "init"]);
+        fs::write(&target, "1\n").unwrap();
+        let project = TestFolder::new("file-changes-project");
+        let link = project.0.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(file_changes(&link, 1), [block(ChangeKind::Deleted, 2, 1)]);
     }
 
     #[test]

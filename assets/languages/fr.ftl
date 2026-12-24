@@ -293,6 +293,7 @@ chat-hide-summary = Masquer le résumé
 chat-show-summary = Afficher le résumé
 chat-hide-thought = Masquer la réflexion
 chat-show-thought = Afficher la réflexion
+chat-open-file = Ouvrir le fichier
 # Under the first lines of a tool's output.
 chat-more-lines = { $count ->
     [one] … { $count } ligne de plus
@@ -576,6 +577,8 @@ file-source = Source
 file-wrap = Retour à la ligne
 file-wrap-hint-on = Les lignes longues sont coupées
 file-wrap-hint-off = Les lignes longues défilent horizontalement
+file-changes-count = ±{ $count }
+file-changes-count-hint = Aller au changement suivant depuis HEAD
 file-find-placeholder = Rechercher dans ce fichier…
 file-find-count = { $current } sur { $total }
 file-find-count-more = { $current } sur { $total }+
@@ -900,7 +903,6 @@ chat-menu-clone = Cloner la session
 chat-menu-copy-last = Copier la dernière réponse
 chat-menu-export-html = Exporter en HTML
 chat-menu-session-info = Informations sur la session
-chat-open-file = Ouvrir le fichier dans un onglet
 chat-queue-edit = Modifier le message en file
 chat-queue-followup = Mettre en file d’attente
 chat-queue-remove = Retirer de la file

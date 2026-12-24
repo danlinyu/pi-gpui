@@ -32,11 +32,14 @@ pub struct SpanStyle {
     pub strike: bool,
     /// Syntax highlighting color.
     pub color: Option<Hsla>,
-    /// Optional line/span background tint (e.g. `@` mentions and diff lines).
+    /// Optional line/span background tint (e.g. diff additions and removals).
     pub background: Option<Hsla>,
     /// Opened on a plain click (one that selects nothing).
     /// Label start and destination. Adjacent links may have the same URL.
     pub link: Option<(usize, SharedString)>,
+    /// An `@file` mention, reported as [`SelectionEvent::OpenMention`] on a
+    /// plain click. A field of its own, so no link in a message can pose as one.
+    pub mention: Option<SharedString>,
 }
 
 /// The text and hit-test geometry of one Markdown message in this frame.
@@ -101,9 +104,10 @@ impl SelectionGroup {
     }
 }
 
-/// Events raised when the user clicks an in-app link inside selectable text.
+/// Raised for the owning view by a click in the text.
 pub enum SelectionEvent {
-    OpenFile(PathBuf),
+    /// An `@file` mention was clicked.
+    OpenMention(SharedString),
 }
 
 pub struct TextSelection {
@@ -547,14 +551,11 @@ impl SelectableText {
                 });
             }
             if span.link.is_some() {
-                let link_color = span.color.unwrap_or(colors.text_accent);
-                run.color = link_color;
-                if span.background.is_none() {
-                    run.background_color = Some(colors.text.opacity(0.025));
-                }
+                run.color = colors.text_accent;
+                run.background_color = Some(colors.text.opacity(0.025));
                 run.underline = Some(UnderlineStyle {
                     thickness: px(1.),
-                    color: Some(link_color.opacity(0.5)),
+                    color: Some(colors.text_accent.opacity(0.5)),
                     wavy: false,
                 });
             }
@@ -633,6 +634,13 @@ impl IntoElement for SelectableText {
     fn into_element(self) -> Self::Element {
         self
     }
+}
+
+/// What a plain click on a span opens.
+#[derive(Clone)]
+enum ClickTarget {
+    Link(SharedString),
+    Mention(SharedString),
 }
 
 pub struct PrepaintState {
@@ -777,10 +785,51 @@ impl Element for SelectableText {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
         let Some(layout) = prepaint.layout.clone() else {
+            window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
             return;
         };
+        let origin = bounds.origin;
+        let targets: Rc<[(Range<usize>, ClickTarget)]> = self
+            .spans
+            .iter()
+            .filter_map(|(range, span)| {
+                let target = match (&span.mention, &span.link) {
+                    (Some(mention), _) => ClickTarget::Mention(mention.clone()),
+                    (None, Some((_, url))) => ClickTarget::Link(url.clone()),
+                    (None, None) => return None,
+                };
+                Some((range.clone(), target))
+            })
+            .collect();
+        let has_targets = !targets.is_empty();
+        let target_at = {
+            let layout = layout.clone();
+            move |position: Point<Pixels>| {
+                let offset = layout.character_at_position(position - origin)?;
+                targets
+                    .iter()
+                    .find(|(range, _)| range.contains(&offset))
+                    .map(|(_, target)| target.clone())
+            }
+        };
+        // A hand over links, as in Zed, but not while selecting across them.
+        let selecting = {
+            let selection = self.selection.read(cx);
+            selection.dragging && !selection.range().is_empty()
+        };
+        let over_target = has_targets
+            && !selecting
+            && prepaint.hitbox.is_hovered(window)
+            && target_at(window.mouse_position()).is_some();
+        window.set_cursor_style(
+            if over_target {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            },
+            &prepaint.hitbox,
+        );
         if let Some((group, start)) = &self.group {
             group.blocks.borrow_mut().push(GroupBlock {
                 start: *start,
@@ -821,7 +870,6 @@ impl Element for SelectableText {
             window.paint_quad(selection);
         }
 
-        let origin = bounds.origin;
         let hitbox = prepaint.hitbox.clone();
         let selection = self.selection.clone();
         let key = self.key.clone();
@@ -896,11 +944,22 @@ impl Element for SelectableText {
                 }
             }
         });
-        let links: Vec<(Range<usize>, SharedString)> = self
-            .spans
-            .iter()
-            .filter_map(|(range, span)| Some((range.clone(), span.link.as_ref()?.1.clone())))
-            .collect();
+        if has_targets {
+            window.on_mouse_event({
+                let hitbox = prepaint.hitbox.clone();
+                let selection = selection.clone();
+                let target_at = target_at.clone();
+                move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || event.pressed_button.is_some() {
+                        return;
+                    }
+                    let over = hitbox.is_hovered(window) && target_at(event.position).is_some();
+                    if over != over_target {
+                        selection.update(cx, |_, cx| cx.notify());
+                    }
+                }
+            });
+        }
         let hitbox = prepaint.hitbox.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
@@ -915,19 +974,16 @@ impl Element for SelectableText {
                 clicked
             });
             // A click that selected nothing follows a link under the pointer.
-            if clicked && !links.is_empty() && hitbox.is_hovered(window) {
-                let offset = layout.offset_for_position(event.position - origin);
-                if let Some((_, url)) = links.iter().find(|(range, _)| range.contains(&offset)) {
-                    let base = selection.read(cx).link_base.clone();
-                    if let Some(raw_path) = url.strip_prefix("pi-file:") {
-                        if let Some(path) = resolve_lexical_path(raw_path, base.as_deref()) {
-                            selection.update(cx, |_, cx| {
-                                cx.emit(SelectionEvent::OpenFile(path));
-                            });
-                        }
-                    } else {
-                        open_link(url, base.as_deref(), cx);
+            if clicked && has_targets && hitbox.is_hovered(window) {
+                match target_at(event.position) {
+                    Some(ClickTarget::Link(url)) => {
+                        let base = selection.read(cx).link_base.clone();
+                        open_link(&url, base.as_deref(), cx);
                     }
+                    Some(ClickTarget::Mention(mention)) => selection.update(cx, |_, cx| {
+                        cx.emit(SelectionEvent::OpenMention(mention));
+                    }),
+                    None => {}
                 }
             }
         });
@@ -1055,21 +1111,6 @@ pub fn open_link(link: &str, base: Option<&Path>, cx: &App) {
         Some(path) => cx.open_with_system(&path),
         None => eprintln!("pi-gpui: link target not found: {link}"),
     }
-}
-
-/// Resolves a local path without touching the filesystem (safe on the UI thread).
-fn resolve_lexical_path(raw: &str, base: Option<&Path>) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
-        return Some(crate::sessions::home_directory()?.join(rest));
-    }
-    if Path::new(trimmed).is_absolute() {
-        return Some(PathBuf::from(trimmed));
-    }
-    Some(base?.join(trimmed))
 }
 
 fn resolve_file_link(link: &str, base: Option<&Path>) -> Option<PathBuf> {

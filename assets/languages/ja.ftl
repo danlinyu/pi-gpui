@@ -291,6 +291,7 @@ chat-hide-summary = 要約を隠す
 chat-show-summary = 要約を表示
 chat-hide-thought = 思考を隠す
 chat-show-thought = 思考を表示
+chat-open-file = ファイルを開く
 # ツール出力の最初の行の下。
 chat-more-lines = { $count ->
    *[other] … 他 { $count } 行
@@ -562,6 +563,8 @@ file-source = ソース
 file-wrap = 折り返し
 file-wrap-hint-on = 長い行を折り返します
 file-wrap-hint-off = 長い行を横にスクロールします
+file-changes-count = ±{ $count }
+file-changes-count-hint = HEAD 以降の次の変更へ移動
 file-find-placeholder = このファイル内を検索…
 file-find-count = { $current } / { $total }
 file-find-count-more = { $current } / { $total }+
@@ -880,7 +883,6 @@ chat-menu-clone = セッションを複製
 chat-menu-copy-last = 最後の回答をコピー
 chat-menu-export-html = HTML をエクスポート
 chat-menu-session-info = セッション情報
-chat-open-file = タブでファイルを開く
 chat-queue-edit = キュー内のメッセージを編集
 chat-queue-followup = フォローアップをキューに追加
 chat-queue-remove = キューから削除

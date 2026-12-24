@@ -375,18 +375,21 @@ impl ChatView {
     /// What the message field says while it is empty: a question that
     /// takes typed text asks for the answer there.
     pub(super) fn placeholder_now(&self) -> String {
-        let answering = self
-            .dialog
-            .as_ref()
-            .and_then(|dialog| self.rows.get(dialog.row))
-            .is_some_and(|row| matches!(row, Row::Dialog(row) if row.kind.uses_composer()));
-        if answering {
+        if self.composer_answers_dialog() {
             t!("dialog-answer-placeholder")
         } else if self.shell_mode {
             t!("chat-shell-placeholder")
         } else {
             composer_placeholder()
         }
+    }
+
+    /// The text in the composer is the answer to a question.
+    pub(super) fn composer_answers_dialog(&self) -> bool {
+        self.dialog
+            .as_ref()
+            .and_then(|dialog| self.rows.get(dialog.row))
+            .is_some_and(|row| matches!(row, Row::Dialog(row) if row.kind.uses_composer()))
     }
 
     fn pending_choices(&self) -> Option<Vec<String>> {

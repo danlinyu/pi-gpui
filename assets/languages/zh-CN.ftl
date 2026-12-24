@@ -281,6 +281,7 @@ chat-hide-summary = 隐藏摘要
 chat-show-summary = 显示摘要
 chat-hide-thought = 隐藏思考
 chat-show-thought = 显示思考
+chat-open-file = 打开文件
 # Under the first lines of a tool's output.
 chat-more-lines = … 还有 { $count } 行
 # Above the last lines of a tool's output.
@@ -538,6 +539,8 @@ file-source = 源码
 file-wrap = 自动换行
 file-wrap-hint-on = 长行会自动换行
 file-wrap-hint-off = 长行可横向滚动
+file-changes-count = ±{ $count }
+file-changes-count-hint = 跳转到自 HEAD 起的下一处更改
 file-find-placeholder = 在此文件中查找…
 file-find-count = { $current } / { $total }
 file-find-count-more = { $current } / { $total }+
@@ -834,7 +837,6 @@ chat-menu-clone = 克隆会话
 chat-menu-copy-last = 复制最后一条回复
 chat-menu-export-html = 导出 HTML
 chat-menu-session-info = 会话信息
-chat-open-file = 在标签页中打开文件
 chat-queue-edit = 编辑排队消息
 chat-queue-followup = 加入后续队列
 chat-queue-remove = 从队列移除

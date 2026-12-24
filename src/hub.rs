@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::chat::{ChatEvent, ChatStatus, ChatView, DetailsExpanded, TreePreviewHeight};
 use crate::diff::{DiffEvent, DiffPanel};
 use crate::dock::{DockSide, Docks, PanelKind};
+use crate::drafts;
 use crate::file_tree::{FilesEvent, FilesPanel};
 use crate::file_view::FileView;
 use crate::pi::{self, Installation};
@@ -1491,6 +1492,8 @@ impl HubView {
             let handle = chat.view.read(cx).handle().to_string();
             self.plugins
                 .update(cx, |registry, cx| registry.session_closed(&handle, cx));
+            chat.view
+                .update(cx, |chat, cx| chat.discard_unsent_session(cx));
         }
         if let Some(active) = &self.active_chat
             && removed.chats.iter().any(|chat| chat.view == *active)
@@ -1661,7 +1664,13 @@ impl HubView {
             .pending_reveal
             .take_if(|(file, _)| session.as_deref() == Some(file.as_path()))
             .map(|(_, line)| line);
+        let is_new = session.is_none();
         let view = cx.new(|cx| ChatView::new(workspace_path, session, installation, plugins, cx));
+        // Not into a session a plugin opens in the background: the user would
+        // not see where the text went.
+        if is_new && activate {
+            view.update(cx, |view, cx| view.take_over_draft(cx));
+        }
         if let Some(line) = reveal {
             view.update(cx, |view, cx| view.reveal_line(line, cx));
         }
@@ -2343,8 +2352,18 @@ impl HubView {
                 let (workspace, file) = (workspace.clone(), file.clone());
                 self.open_session(&workspace, file, cx);
             }
-            ChatEvent::OpenFile(path) => {
+            ChatEvent::OpenFile { path, line } => {
                 self.open_file(path.clone(), cx);
+                if let Some(line) = *line
+                    && let Some(tab) = self.file_tabs.iter().find(|tab| tab.path == *path)
+                {
+                    tab.view.update(cx, |view, cx| view.go_to_line(line, cx));
+                }
+            }
+            ChatEvent::FileMissing(path) => {
+                let file = crate::sessions::display_path(path);
+                self.notice = Some((t!("link-file-not-found-long", file = file), Color::Warning));
+                cx.notify();
             }
             ChatEvent::Notify { body } => {
                 if !self.window_active && Settings::get(cx).notify_on_complete {
@@ -2372,6 +2391,7 @@ impl HubView {
                 if self.files_panel.read(cx).workspace() == Some(workspace.as_path()) {
                     self.refresh_files(cx);
                 }
+                self.refresh_visible_file_changes(cx);
             }
         }
     }
@@ -3623,6 +3643,17 @@ impl HubView {
         self.refresh_files(cx);
         self.refresh_diff(cx);
         self.refresh_terminal(cx);
+        self.refresh_visible_file_changes(cx);
+    }
+
+    /// Reloads the change marks of the file tab on screen.
+    fn refresh_visible_file_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.visible_file() else {
+            return;
+        };
+        if let Some(tab) = self.file_tabs.iter().find(|tab| tab.path == path) {
+            tab.view.update(cx, |view, cx| view.refresh_changes(cx));
+        }
     }
 
     fn render_workspace(
@@ -4405,6 +4436,7 @@ impl HubView {
         let position = entry.chats.iter().position(|chat| &chat.view == view);
         entry.chats.retain(|chat| &chat.view != view);
         let workspace = entry.path.clone();
+        view.update(cx, |chat, cx| chat.discard_unsent_session(cx));
         if self.active_chat.as_ref() == Some(view) {
             // The neighbour in the same project takes its place, if any.
             let next = position.and_then(|position| {
@@ -4481,10 +4513,12 @@ impl HubView {
             if let Some(entry) = self.entry_mut(&row.workspace) {
                 entry.chats.retain(|chat| &chat.view != view);
             }
+            view.update(cx, |chat, cx| chat.discard_unsent_session(cx));
         }
         match platform::move_to_trash(&file) {
             Ok(()) => {
                 self.hidden_sessions.remove(&file);
+                drafts::remove(&drafts::Owner::Session(file), cx);
                 self.save(cx);
             }
             Err(error) => {
