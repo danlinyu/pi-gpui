@@ -2348,6 +2348,9 @@ impl HubView {
                 self.report_session_state(&chat, cx);
                 cx.notify();
             }
+            ChatEvent::UsageChanged => {
+                cx.notify();
+            }
             ChatEvent::Login { provider } => {
                 // The accounts of the agent folder this chat's pi uses.
                 let key = self.setup_key(chat.read(cx).workspace(), cx);
@@ -2510,18 +2513,14 @@ impl HubView {
     }
 
     /// Both docks are plain sidebars, flush with the window edges.
-    fn render_dock(
-        &self,
-        side: DockSide,
-        corners: gpui::Corners<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn render_dock(&self, side: DockSide, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dock = self.docks.dock(side);
         if !dock.is_shown() {
             return None;
         }
         let active = dock.active?;
         let colors = cx.theme().colors.clone();
+
         let content = match active {
             PanelKind::Sessions => self.render_sessions_panel(cx),
             PanelKind::Files => AnyView::from(self.files_panel.clone())
@@ -2566,10 +2565,6 @@ impl HubView {
                 .w(px(dock.width))
                 .h_full()
                 .bg(colors.panel_background)
-                .map(|this| match side {
-                    DockSide::Left => this.rounded_bl(corners.bottom_left),
-                    DockSide::Right => this.rounded_br(corners.bottom_right),
-                })
                 .border_color(colors.border_variant)
                 .map(|this| match side {
                     DockSide::Left => this.border_r_1(),
@@ -2762,12 +2757,7 @@ impl HubView {
 
     /// Files opened from the Files panel in a pane of their own, to the right
     /// of the main area.
-    fn render_file_pane(
-        &self,
-        corners: gpui::Corners<Pixels>,
-        viewport_width: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn render_file_pane(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.file_tabs_placement != FileTabsPlacement::Pane || self.file_tabs.is_empty() {
             return None;
         }
@@ -2813,7 +2803,6 @@ impl HubView {
                     cx.stop_propagation();
                 }),
             );
-        let rounded_br = !self.docks.dock(DockSide::Right).is_shown();
         Some(
             div()
                 .relative()
@@ -2821,7 +2810,6 @@ impl HubView {
                 .w(px(self.file_pane_width(viewport_width)))
                 .h_full()
                 .bg(colors.panel_background)
-                .when(rounded_br, |this| this.rounded_br(corners.bottom_right))
                 .border_l_1()
                 .border_color(colors.border_variant)
                 .child(
@@ -6837,6 +6825,259 @@ impl HubView {
         }
     }
 
+    /// Compact bottom status bar showing the active model and its live usage.
+    fn render_status_bar(
+        &self,
+        corners: gpui::Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        let active_chat = self.active_chat.clone();
+        let snapshot = active_chat
+            .as_ref()
+            .and_then(|chat| chat.read(cx).usage_snapshot());
+
+        let left: AnyElement = match (&active_chat, &snapshot) {
+            (Some(chat), Some(usage)) => {
+                let chat = chat.clone();
+                h_flex()
+                    .id("statusbar-model")
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .h(ui_px(18., cx))
+                    .px(px(6.))
+                    .gap(px(6.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colors.ghost_element_hover))
+                    .tooltip(Tooltip::with_keys(t!("chat-change-model"), "⌘⇧M"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate(chat.clone(), cx);
+                        chat.update(cx, |chat, cx| chat.open_model_picker_now(window, cx));
+                    }))
+                    .child(Indicator::dot(if usage.is_local {
+                        Color::Success
+                    } else {
+                        Color::Accent
+                    }))
+                    .child(
+                        div().min_w(px(0.)).child(
+                            Label::new(usage.model_name.clone())
+                                .size(LabelSize::XSmall)
+                                .weight(FontWeight::MEDIUM)
+                                .color(Color::Default)
+                                .truncate(),
+                        ),
+                    )
+                    .child(
+                        Label::new(usage.provider.clone())
+                            .size(LabelSize::XSmall)
+                            .color(Color::Placeholder),
+                    )
+                    .into_any_element()
+            }
+            _ => Label::new(format!("Pi GPUI v{}", env!("CARGO_PKG_VERSION")))
+                .size(LabelSize::XSmall)
+                .color(Color::Placeholder)
+                .into_any_element(),
+        };
+
+        let right: Option<AnyElement> = active_chat.zip(snapshot).map(|(chat, usage)| {
+            let mut items: Vec<AnyElement> = Vec::new();
+
+            // Context window usage bar + percentage.
+            if let Some(window_tokens) = usage.context_window {
+                let fraction = usage.context_fraction.unwrap_or(0.);
+                let near_compact = usage
+                    .compact_at_fraction
+                    .is_some_and(|at| fraction >= at - 0.05)
+                    || fraction >= 0.9;
+                let fill_color = if fraction >= 0.9 {
+                    colors.error
+                } else if near_compact {
+                    colors.warning
+                } else {
+                    colors.text_accent
+                };
+                let bar_width = (fraction.clamp(0., 1.) * 36.)
+                    .round()
+                    .max(if fraction > 0. { 2. } else { 0. });
+                let pct = format!("{:.0}", fraction * 100.);
+                let detail = match usage.context_tokens {
+                    Some(used) => format!(
+                        "{} / {}",
+                        ChatView::format_token_count(used),
+                        ChatView::format_token_count(window_tokens)
+                    ),
+                    None => ChatView::format_token_count(window_tokens),
+                };
+                items.push(
+                    h_flex()
+                        .gap(px(5.))
+                        .child(
+                            div()
+                                .w(px(36.))
+                                .h(ui_px(4., cx))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(colors.border)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(px(bar_width))
+                                        .rounded_full()
+                                        .bg(fill_color),
+                                ),
+                        )
+                        .child(
+                            Label::new(t!("status-usage-context", percent = pct))
+                                .size(LabelSize::XSmall)
+                                .color(if fraction >= 0.9 {
+                                    Color::Error
+                                } else if near_compact {
+                                    Color::Warning
+                                } else {
+                                    Color::Muted
+                                }),
+                        )
+                        .child(
+                            Label::new(format!("({detail})"))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Placeholder),
+                        )
+                        .into_any_element(),
+                );
+            }
+
+            // Plan / model quota usage (Unlimited for local models, live rate limits for subscriptions, cost for API).
+            if usage.is_local {
+                items.push(
+                    h_flex()
+                        .gap(px(4.))
+                        .child(
+                            Label::new(format!("∞ {}", t!("status-usage-unlimited")))
+                                .size(LabelSize::XSmall)
+                                .weight(FontWeight::MEDIUM)
+                                .color(Color::Success),
+                        )
+                        .child(
+                            Label::new(format!("· {}", t!("status-usage-local")))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .into_any_element(),
+                );
+            } else if !usage.limits.is_empty() {
+                for limit in &usage.limits {
+                    let frac = (limit.used_percent / 100.).clamp(0., 1.);
+                    let bar_w = (frac * 28.).round().max(if frac > 0. { 2. } else { 0. });
+                    let (bar_color, text_color) = if limit.used_percent >= 90. {
+                        (colors.error, Color::Error)
+                    } else if limit.used_percent >= 75. {
+                        (colors.warning, Color::Warning)
+                    } else {
+                        (colors.text_accent, Color::Default)
+                    };
+                    let mut text = format!("{} {:.0}%", limit.label, limit.used_percent);
+                    if let Some(resets) = &limit.resets_in {
+                        text.push_str(&format!(" ({resets})"));
+                    }
+                    items.push(
+                        h_flex()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .h(ui_px(4., cx))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(colors.border)
+                                    .child(
+                                        div().h_full().w(px(bar_w)).rounded_full().bg(bar_color),
+                                    ),
+                            )
+                            .child(Label::new(text).size(LabelSize::XSmall).color(text_color))
+                            .into_any_element(),
+                    );
+                }
+            } else if usage.subscription {
+                items.push(
+                    Label::new(t!("chat-subscription"))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted)
+                        .into_any_element(),
+                );
+            } else {
+                items.push(
+                    Label::new(format!("${:.2}", usage.cost))
+                        .size(LabelSize::XSmall)
+                        .weight(FontWeight::MEDIUM)
+                        .color(Color::Default)
+                        .monospace()
+                        .into_any_element(),
+                );
+            }
+
+            if usage.session_tokens > 0 {
+                items.push(
+                    Label::new(t!(
+                        "status-usage-tokens",
+                        tokens = ChatView::format_token_count(usage.session_tokens)
+                    ))
+                    .size(LabelSize::XSmall)
+                    .color(Color::Placeholder)
+                    .into_any_element(),
+                );
+            }
+
+            if let Some(speed) = usage.last_speed {
+                items.push(
+                    Label::new(speed)
+                        .size(LabelSize::XSmall)
+                        .color(Color::Placeholder)
+                        .into_any_element(),
+                );
+            }
+
+            let mut row = h_flex()
+                .id("statusbar-usage")
+                .flex_none()
+                .h(ui_px(18., cx))
+                .px(px(6.))
+                .gap(px(10.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|style| style.bg(colors.ghost_element_hover))
+                .tooltip(Tooltip::text(t!("status-usage-tooltip")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.activate(chat.clone(), cx);
+                    chat.update(cx, |chat, cx| chat.toggle_usage_popover(cx));
+                }));
+            for item in items {
+                row = row.child(item);
+            }
+            row.into_any_element()
+        });
+
+        h_flex()
+            .flex_none()
+            .w_full()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .h(ui_px(24., cx))
+            .px(px(8.))
+            .gap(px(10.))
+            .justify_between()
+            .border_t_1()
+            .border_color(colors.border_variant)
+            .bg(colors.title_bar_background)
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
+            .child(left)
+            .children(right)
+            .into_any_element()
+    }
+
     fn render_placeholder(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let no_workspaces = self.workspaces.is_empty();
         v_flex()
@@ -7004,6 +7245,10 @@ impl Render for HubView {
             },
         };
 
+        // Bottom status bar: displays the selected model and its live usage
+        // (or "∞ Unlimited · Local" for local models).
+        let status_bar = self.render_status_bar(corners, cx);
+
         let content =
             v_flex()
                 .key_context(KEY_CONTEXT)
@@ -7114,7 +7359,7 @@ impl Render for HubView {
                         .flex()
                         .flex_1()
                         .min_h(px(0.))
-                        .children(self.render_dock(DockSide::Left, corners, cx))
+                        .children(self.render_dock(DockSide::Left, cx))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -7124,9 +7369,10 @@ impl Render for HubView {
                                 .children(notice)
                                 .child(main),
                         )
-                        .children(self.render_file_pane(corners, viewport_width, cx))
-                        .children(self.render_dock(DockSide::Right, corners, cx)),
+                        .children(self.render_file_pane(viewport_width, cx))
+                        .children(self.render_dock(DockSide::Right, cx)),
                 )
+                .child(status_bar)
                 .children(
                     self.session_menu
                         .as_ref()

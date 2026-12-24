@@ -717,7 +717,7 @@ impl ChatView {
     }
 
     /// Where pi compacts, as a share of the window.
-    fn compact_at_fraction(&self) -> Option<f32> {
+    pub(super) fn compact_at_fraction(&self) -> Option<f32> {
         let window = self.usage_stats.as_ref()?.context_window?;
         let reserve = self.compaction_reserve?;
         (window > reserve).then(|| (window - reserve) as f32 / window as f32)
@@ -878,7 +878,9 @@ impl ChatView {
                 ),
                 row(
                     t!("chat-cost"),
-                    if extra.subscription {
+                    if self.is_local_model() {
+                        t!("status-usage-unlimited-local")
+                    } else if extra.subscription {
                         t!("chat-subscription")
                     } else {
                         format!("${:.2}", stats.cost)

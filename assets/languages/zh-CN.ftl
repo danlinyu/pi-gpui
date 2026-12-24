@@ -959,3 +959,10 @@ worktree-remove = 删除工作树
 worktree-removed = 已删除工作树 { $branch }。
 worktree-stop-before-remove = 删除工作树前请先停止其中正在运行的会话。
 worktree-view-changes = 打开更改面板
+
+status-usage-unlimited = 无限额
+status-usage-local = 本地
+status-usage-unlimited-local = 无限额（本地）
+status-usage-context = 上下文 { $percent }%
+status-usage-tokens = { $tokens } tok
+status-usage-tooltip = 模型用量 — 点击查看详情

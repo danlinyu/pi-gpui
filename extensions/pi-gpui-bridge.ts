@@ -96,6 +96,7 @@ export default function (pi: any) {
 				STATUS_KEY,
 				JSON.stringify({
 					subscription,
+					local: isLocalModel(model),
 					lastTurn: last?.counts,
 					cacheSeconds: model.promptCache?.[retention],
 					cacheTouchedAt: touchedAt,
@@ -162,6 +163,52 @@ function parsePlanLimits(raw: Record<string, string>): PlanLimit[] {
 		limits.push({ windowMinutes, usedPercent: utilization * 100, resetsAt: reset ? reset * 1000 : undefined });
 	}
 	return limits;
+}
+
+function isLocalModel(model: any): boolean {
+	const provider = String(model?.provider ?? "").toLowerCase();
+	if (
+		provider === "local" ||
+		provider === "ollama" ||
+		provider === "lmstudio" ||
+		provider === "lm-studio" ||
+		provider === "llamacpp" ||
+		provider === "llama-cpp" ||
+		provider === "llama.cpp" ||
+		provider === "vllm" ||
+		provider === "sglang" ||
+		provider === "mlx" ||
+		provider.endsWith("-local") ||
+		provider.endsWith("_local") ||
+		provider.startsWith("local-") ||
+		provider.startsWith("local_")
+	) {
+		return true;
+	}
+	const baseUrl = String(model?.baseUrl ?? "").trim();
+	if (!baseUrl) return false;
+	try {
+		const host = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+		if (
+			host === "localhost" ||
+			host === "0.0.0.0" ||
+			host === "::1" ||
+			host.startsWith("127.") ||
+			host.startsWith("10.") ||
+			host.startsWith("192.168.") ||
+			host.endsWith(".local") ||
+			host.endsWith(".localhost") ||
+			host.endsWith(".lan")
+		) {
+			return true;
+		}
+		const match172 = /^172\.(\d+)\./.exec(host);
+		if (match172) {
+			const second = Number(match172[1]);
+			if (second >= 16 && second <= 31) return true;
+		}
+	} catch {}
+	return false;
 }
 
 function summarizeToolCall(toolName: string, input: any): string {

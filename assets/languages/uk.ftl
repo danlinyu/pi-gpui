@@ -1040,3 +1040,10 @@ worktree-remove = Видалити worktree
 worktree-removed = Видалено worktree { $branch }.
 worktree-stop-before-remove = Зупиніть активні сесії в цьому worktree перед видаленням.
 worktree-view-changes = Відкрити панель змін
+
+status-usage-unlimited = Безлімітно
+status-usage-local = Локальна
+status-usage-unlimited-local = Безлімітно (локальна)
+status-usage-context = Контекст { $percent }%
+status-usage-tokens = { $tokens } ток.
+status-usage-tooltip = Використання моделі — натисніть для деталей

@@ -1025,3 +1025,10 @@ worktree-remove = Worktree entfernen
 worktree-removed = Worktree { $branch } entfernt.
 worktree-stop-before-remove = Stoppe laufende Sitzungen in diesem Worktree vor dem Entfernen.
 worktree-view-changes = Änderungsansicht öffnen
+
+status-usage-unlimited = Unbegrenzt
+status-usage-local = Lokal
+status-usage-unlimited-local = Unbegrenzt (lokal)
+status-usage-context = Kontext { $percent }%
+status-usage-tokens = { $tokens } Tok.
+status-usage-tooltip = Modellnutzung — für Details klicken

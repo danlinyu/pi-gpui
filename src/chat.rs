@@ -270,17 +270,23 @@ struct ModelInfo {
     id: SharedString,
     name: SharedString,
     context_window: Option<u64>,
+    is_local: bool,
 }
 
 impl ModelInfo {
     fn from_value(value: &Value) -> Option<Self> {
         let provider = value["provider"].as_str()?;
         let id = value["id"].as_str()?;
+        let is_local = value["baseUrl"]
+            .as_str()
+            .is_some_and(usage::is_local_endpoint)
+            || usage::is_local_provider_name(provider);
         Some(Self {
             provider: SharedString::from(provider.to_string()),
             id: SharedString::from(id.to_string()),
             name: SharedString::from(value["name"].as_str().unwrap_or(id).to_string()),
             context_window: value["contextWindow"].as_u64(),
+            is_local,
         })
     }
 
@@ -407,10 +413,37 @@ pub enum ChatStatus {
     Stopped,
 }
 
+/// Summary of one provider plan limit window for the bottom status bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanLimitSummary {
+    pub label: String,
+    pub used_percent: f32,
+    pub resets_in: Option<String>,
+}
+
+/// Live model & usage snapshot rendered in the app's bottom status bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageSnapshot {
+    pub model_name: String,
+    pub provider: String,
+    pub is_local: bool,
+    pub subscription: bool,
+    pub context_tokens: Option<u64>,
+    pub context_window: Option<u64>,
+    pub context_fraction: Option<f32>,
+    pub compact_at_fraction: Option<f32>,
+    pub limits: Vec<PlanLimitSummary>,
+    pub session_tokens: u64,
+    pub cost: f64,
+    pub last_speed: Option<String>,
+}
+
 /// Semantic changes the sidebar cares about. Streaming text does not emit.
 pub enum ChatEvent {
     /// Title, session file or running state changed.
     Changed,
+    /// Active model, context usage, or provider plan limits updated.
+    UsageChanged,
     /// pi finished all automatic work; the session file is up to date.
     Settled,
     /// `/new`: start a new session in the same project.
@@ -1692,6 +1725,12 @@ impl ChatView {
     fn apply_batch(&mut self, batch: Vec<JsonlMessage>, cx: &mut Context<Self>) {
         let previous_len = self.rows.len();
         let summary_before = (self.is_running(), self.title(), self.session_file.clone());
+        let usage_before = (
+            self.model.clone(),
+            self.usage_stats.clone(),
+            self.usage_extra.clone(),
+            self.last_speed,
+        );
         let mut changed = Vec::new();
         let mut settled = false;
         let mut notify_complete = false;
@@ -1739,6 +1778,16 @@ impl ChatView {
         }
         if summary_before != (self.is_running(), self.title(), self.session_file.clone()) {
             cx.emit(ChatEvent::Changed);
+        }
+        if usage_before
+            != (
+                self.model.clone(),
+                self.usage_stats.clone(),
+                self.usage_extra.clone(),
+                self.last_speed,
+            )
+        {
+            cx.emit(ChatEvent::UsageChanged);
         }
         if settled || std::mem::take(&mut self.forked) || std::mem::take(&mut self.bash_settled) {
             cx.emit(ChatEvent::Settled);
@@ -2284,6 +2333,77 @@ impl ChatView {
         if matches!(self.connection, Connection::Ready(_)) {
             let _ = self.send(json!({ "type": "get_session_stats" }));
         }
+    }
+
+    pub(super) fn is_local_model(&self) -> bool {
+        self.model.as_ref().is_some_and(|model| model.is_local)
+            || self.usage_extra.as_ref().is_some_and(|extra| extra.local)
+    }
+
+    pub fn usage_snapshot(&self) -> Option<UsageSnapshot> {
+        let model = self.model.as_ref()?;
+        let stats = self.usage_stats.as_ref();
+        let extra = self.usage_extra.as_ref();
+        let now = usage::now_ms();
+        let context_window = stats
+            .and_then(|s| s.context_window)
+            .or(model.context_window);
+        let context_tokens = stats.and_then(|s| s.context_tokens);
+        let context_fraction = match (context_tokens, context_window) {
+            (Some(tokens), Some(window)) if window > 0 => {
+                Some((tokens as f32 / window as f32).clamp(0., 1.))
+            }
+            _ => None,
+        };
+        let limits = extra
+            .map(|extra| {
+                extra
+                    .limits
+                    .iter()
+                    .map(|limit| PlanLimitSummary {
+                        label: usage::limit_name(limit.window_minutes),
+                        used_percent: limit.used_percent,
+                        resets_in: limit.resets_at.map(|at| {
+                            t!(
+                                "chat-resets-in",
+                                time = usage::format_until(Duration::from_millis(
+                                    at.saturating_sub(now)
+                                ))
+                            )
+                        }),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let session_tokens = stats
+            .map(|s| s.input + s.output + s.cache_read + s.cache_write)
+            .unwrap_or(0);
+        Some(UsageSnapshot {
+            model_name: model.name.to_string(),
+            provider: model.provider.to_string(),
+            is_local: self.is_local_model(),
+            subscription: extra.is_some_and(|e| e.subscription),
+            context_tokens,
+            context_window,
+            context_fraction,
+            compact_at_fraction: self.compact_at_fraction(),
+            limits,
+            session_tokens,
+            cost: stats.map_or(0., |s| s.cost),
+            last_speed: self.last_speed.as_ref().map(Speed::label),
+        })
+    }
+
+    pub fn toggle_usage_popover(&mut self, cx: &mut Context<Self>) {
+        self.toggle_usage(cx);
+    }
+
+    pub fn open_model_picker_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_model_picker(&ToggleModelPicker, window, cx);
+    }
+
+    pub fn format_token_count(count: u64) -> String {
+        format_tokens(count)
     }
 
     fn toggle_usage(&mut self, cx: &mut Context<Self>) {

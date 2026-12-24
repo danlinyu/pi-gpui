@@ -1005,3 +1005,10 @@ worktree-remove = worktree を削除
 worktree-removed = worktree { $branch } を削除しました。
 worktree-stop-before-remove = 削除する前にこの worktree で実行中のセッションを停止してください。
 worktree-view-changes = 変更パネルを開く
+
+status-usage-unlimited = 無制限
+status-usage-local = ローカル
+status-usage-unlimited-local = 無制限（ローカル）
+status-usage-context = コンテキスト { $percent }%
+status-usage-tokens = { $tokens } tok
+status-usage-tooltip = モデル使用量 — クリックで詳細表示
