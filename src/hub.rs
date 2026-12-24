@@ -718,7 +718,14 @@ impl HubView {
         cx.subscribe(
             &diff_panel,
             |this: &mut Self, _, event: &DiffEvent, cx| match event {
-                DiffEvent::OpenFile(path) => this.open_file(path.clone(), cx),
+                DiffEvent::OpenFile { path, line } => {
+                    this.open_file(path.clone(), cx);
+                    if let Some(line) = *line
+                        && let Some(tab) = this.file_tabs.iter().find(|tab| tab.path == *path)
+                    {
+                        tab.view.update(cx, |view, cx| view.go_to_line(line, cx));
+                    }
+                }
                 DiffEvent::AskAgent(prompt) => {
                     if let Some(chat) = this.active_chat.clone() {
                         let prompt = prompt.clone();
@@ -728,6 +735,7 @@ impl HubView {
                 }
                 DiffEvent::Changed => {
                     this.refresh_files(cx);
+                    this.refresh_visible_file_changes(cx);
                 }
             },
         )

@@ -1,19 +1,26 @@
 //! Integrated interactive terminal dock panel backed by `pty.rs` (Unix PTY /
 //! Windows ConPTY) and `vt100` for ANSI / 256-color / truecolor VT emulation.
+//!
+//! Supports multiple tabs, dynamic PTY resizing to the panel's pixel bounds,
+//! mouse text selection (single-drag, double-click word, triple-click line),
+//! bracketed paste, and Wayland-safe clipboard copy.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{
-    AnyElement, App, Context, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla,
-    KeyDownEvent, Keystroke, MouseButton, ScrollWheelEvent, StyledText, Task, UnderlineStyle,
-    Window, div, px,
+    AnyElement, App, Bounds, Context, ElementId, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, Hsla, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollWheelEvent, SharedString, StyledText, Task, TextRun,
+    UnderlineStyle, Window, div, px,
 };
 
 use crate::pty::{self, Pty};
@@ -21,11 +28,54 @@ use crate::sessions;
 use crate::settings::Settings;
 use crate::ui::prelude::*;
 
-const DEFAULT_ROWS: u16 = 32;
-const DEFAULT_COLS: u16 = 96;
-const SCROLLBACK_LINES: usize = 1_000;
+const DEFAULT_ROWS: u16 = 28;
+const DEFAULT_COLS: u16 = 80;
+const MIN_ROWS: u16 = 6;
+const MAX_ROWS: u16 = 120;
+const MIN_COLS: u16 = 20;
+const MAX_COLS: u16 = 240;
+const SURFACE_PADDING: f32 = 8.;
+const SCROLLBACK_LINES: usize = 2_000;
 
 type StyledRow = (String, Vec<(std::ops::Range<usize>, HighlightStyle)>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CellPos {
+    row: u16,
+    col: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TerminalSelection {
+    anchor: CellPos,
+    head: CellPos,
+    dragging: bool,
+}
+
+impl TerminalSelection {
+    fn ordered(self) -> (CellPos, CellPos) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.anchor == self.head
+    }
+
+    /// Inclusive-start, inclusive-end cell test so dragging to a character
+    /// highlights that character cleanly.
+    fn contains(self, row: u16, col: u16) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let pos = CellPos { row, col };
+        let (start, end) = self.ordered();
+        pos >= start && pos <= end
+    }
+}
 
 struct LiveTerminal {
     pty: Pty,
@@ -39,15 +89,28 @@ impl Drop for LiveTerminal {
     }
 }
 
-pub struct TerminalPanel {
-    workspace: Option<PathBuf>,
-    focus_handle: FocusHandle,
+struct TerminalTab {
+    id: u64,
+    title: String,
+    cwd: Option<PathBuf>,
     live: Option<Arc<Mutex<LiveTerminal>>>,
     error: Option<String>,
     scroll_offset: usize,
+    selection: Option<TerminalSelection>,
+    _pump_task: Task<()>,
+}
+
+pub struct TerminalPanel {
+    workspace: Option<PathBuf>,
+    focus_handle: FocusHandle,
+    tabs: Vec<TerminalTab>,
+    active: usize,
+    next_tab_id: u64,
     rows: u16,
     cols: u16,
-    _pump_task: Task<()>,
+    surface_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    cell_width: f32,
+    line_height: f32,
 }
 
 impl Focusable for TerminalPanel {
@@ -61,12 +124,14 @@ impl TerminalPanel {
         Self {
             workspace: None,
             focus_handle: cx.focus_handle(),
-            live: None,
-            error: None,
-            scroll_offset: 0,
+            tabs: Vec::new(),
+            active: 0,
+            next_tab_id: 0,
             rows: DEFAULT_ROWS,
             cols: DEFAULT_COLS,
-            _pump_task: Task::ready(()),
+            surface_bounds: Rc::new(Cell::new(None)),
+            cell_width: 7.5,
+            line_height: 17.,
         }
     }
 
@@ -74,113 +139,116 @@ impl TerminalPanel {
         if self.workspace == workspace {
             return;
         }
-        let had_live = self.live.is_some();
         self.workspace = workspace;
-        // Only auto-restart if a shell wasn't already running or cwd was never initialized.
-        if !had_live && self.workspace.is_some() {
+        if self.tabs.is_empty() && self.workspace.is_some() {
             cx.notify();
         }
     }
 
-    /// Starts the interactive shell if one is not running yet.
+    /// Starts the first interactive shell tab if none exist yet.
     pub fn ensure_started(&mut self, cx: &mut Context<Self>) {
-        if self.live.is_none() && self.error.is_none() {
-            self.restart(cx);
+        if self.tabs.is_empty() {
+            self.new_tab(cx);
+        }
+    }
+
+    /// Spawns a new interactive shell tab in the current workspace and activates it.
+    pub fn new_tab(&mut self, cx: &mut Context<Self>) {
+        self.next_tab_id += 1;
+        let id = self.next_tab_id;
+        let cwd = self.workspace.clone().or_else(sessions::home_directory);
+        let base_name = cwd
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| t!("panel-terminal"));
+        let title = if self.tabs.is_empty() {
+            base_name
+        } else {
+            format!("{base_name} #{id}")
+        };
+        let mut tab = TerminalTab {
+            id,
+            title,
+            cwd,
+            live: None,
+            error: None,
+            scroll_offset: 0,
+            selection: None,
+            _pump_task: Task::ready(()),
+        };
+        spawn_into_tab(&mut tab, self.rows, self.cols, cx);
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            self.active = 0;
+            self.new_tab(cx);
+            return;
+        }
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        } else if index < self.active {
+            self.active -= 1;
+        }
+        cx.notify();
+    }
+
+    fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.tabs.len() && self.active != index {
+            self.active = index;
+            cx.notify();
         }
     }
 
     pub fn restart(&mut self, cx: &mut Context<Self>) {
-        self._pump_task = Task::ready(());
-        self.live = None;
-        self.error = None;
-        self.scroll_offset = 0;
-
-        let cwd = self.workspace.clone().or_else(sessions::home_directory);
-        let (program, args) = default_shell();
-        let env = shell_env();
         let rows = self.rows;
         let cols = self.cols;
-
-        match pty::spawn_sized(&program, &args, &env, cwd.as_deref(), rows, cols) {
-            Ok(pty) => {
-                let mut reader = match pty.reader.try_clone() {
-                    Ok(reader) => reader,
-                    Err(error) => {
-                        self.error = Some(error.to_string());
-                        cx.notify();
-                        return;
-                    }
-                };
-                let parser = Arc::new(Mutex::new(vt100::Parser::new(
-                    non_zero_u16(rows),
-                    non_zero_u16(cols),
-                    SCROLLBACK_LINES,
-                )));
-                let live = Arc::new(Mutex::new(LiveTerminal {
-                    pty,
-                    parser: parser.clone(),
-                    exited: None,
-                }));
-                self.live = Some(live.clone());
-
-                let (mut tx, mut rx) = mpsc::channel::<bool>(4);
-                let live_for_reader = Arc::downgrade(&live);
-                thread::spawn(move || {
-                    let mut buf = [0u8; 8192];
-                    loop {
-                        match reader.read(&mut buf) {
-                            Ok(0) => break,
-                            Ok(n) => {
-                                if let Ok(mut guard) = parser.lock() {
-                                    guard.process(&buf[..n]);
-                                }
-                                let _ = tx.try_send(false);
-                            }
-                            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                            Err(_) => break,
-                        }
-                    }
-                    if let Some(live) = live_for_reader.upgrade()
-                        && let Ok(mut guard) = live.lock()
-                    {
-                        let code = match guard.pty.child.try_wait() {
-                            pty::Status::Exited(code) => code,
-                            pty::Status::Running => None,
-                        };
-                        guard.exited = Some(code);
-                    }
-                    let _ = tx.try_send(true);
-                });
-
-                self._pump_task = cx.spawn(async move |this, cx| {
-                    while let Some(_ended) = rx.next().await {
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
-                            break;
-                        }
-                    }
-                });
+        let fallback_cwd = self.workspace.clone().or_else(sessions::home_directory);
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            if tab.cwd.is_none() {
+                tab.cwd = fallback_cwd;
             }
-            Err(error) => {
-                self.error = Some(t!("terminal-spawn-failed", error = error));
-            }
+            spawn_into_tab(tab, rows, cols, cx);
+            cx.notify();
+        } else {
+            self.new_tab(cx);
         }
-        cx.notify();
+    }
+
+    fn active_tab(&self) -> Option<&TerminalTab> {
+        self.tabs.get(self.active)
+    }
+
+    fn active_tab_mut(&mut self) -> Option<&mut TerminalTab> {
+        self.tabs.get_mut(self.active)
     }
 
     fn write_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         if bytes.is_empty() {
             return;
         }
-        if self.scroll_offset != 0 {
-            self.scroll_offset = 0;
-            if let Some(live) = &self.live
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        tab.selection = None;
+        if tab.scroll_offset != 0 {
+            tab.scroll_offset = 0;
+            if let Some(live) = &tab.live
                 && let Ok(guard) = live.lock()
                 && let Ok(mut parser) = guard.parser.lock()
             {
                 parser.screen_mut().set_scrollback(0);
             }
         }
-        if let Some(live) = &self.live
+        if let Some(live) = &tab.live
             && let Ok(mut guard) = live.lock()
             && guard.exited.is_none()
         {
@@ -190,26 +258,50 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    fn copy_screen(&self, cx: &mut Context<Self>) {
-        let Some(live) = &self.live else {
+    fn copy_selection_or_screen(&self, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
             return;
         };
+        let Some(live) = &tab.live else {
+            return;
+        };
+        let selection = tab.selection.filter(|sel| !sel.is_empty());
         let text = live
             .lock()
             .ok()
-            .and_then(|guard| guard.parser.lock().ok().map(|p| p.screen().contents()))
+            .and_then(|guard| {
+                guard.parser.lock().ok().map(|parser| {
+                    if let Some(sel) = selection {
+                        extract_selection_text(parser.screen(), sel)
+                    } else {
+                        parser.screen().contents()
+                    }
+                })
+            })
             .unwrap_or_default();
         if !text.is_empty() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            crate::platform::write_clipboard(cx, text);
         }
     }
 
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        if let Some(item) = cx.read_from_clipboard()
-            && let Some(text) = item.text()
-        {
-            self.write_bytes(text.as_bytes(), cx);
-        }
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let bracketed = self
+            .active_tab()
+            .and_then(|tab| tab.live.as_ref())
+            .and_then(|live| live.lock().ok())
+            .and_then(|guard| {
+                guard
+                    .parser
+                    .lock()
+                    .ok()
+                    .map(|p| p.screen().bracketed_paste())
+            })
+            .unwrap_or(false);
+        let payload = encode_paste(&text, bracketed);
+        self.write_bytes(&payload, cx);
     }
 
     fn clear_terminal(&mut self, cx: &mut Context<Self>) {
@@ -218,14 +310,13 @@ impl TerminalPanel {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
-        // Platform copy/paste inside the terminal.
         let copy = (cfg!(target_os = "macos") && ks.modifiers.platform && ks.key == "c")
             || (!cfg!(target_os = "macos")
                 && ks.modifiers.control
                 && ks.modifiers.shift
                 && ks.key.eq_ignore_ascii_case("c"));
         if copy {
-            self.copy_screen(cx);
+            self.copy_selection_or_screen(cx);
             cx.stop_propagation();
             return;
         }
@@ -239,7 +330,21 @@ impl TerminalPanel {
             cx.stop_propagation();
             return;
         }
-        // Let app-level shortcuts (Cmd/Ctrl+K, P, B, R, N, W, etc.) bubble unless Ctrl is a terminal control key.
+        // Ctrl+Shift+T opens a new terminal tab while focused in the terminal.
+        let new_tab = (!cfg!(target_os = "macos")
+            && ks.modifiers.control
+            && ks.modifiers.shift
+            && ks.key.eq_ignore_ascii_case("t"))
+            || (cfg!(target_os = "macos")
+                && ks.modifiers.platform
+                && ks.modifiers.shift
+                && ks.key.eq_ignore_ascii_case("t"));
+        if new_tab {
+            self.new_tab(cx);
+            cx.stop_propagation();
+            return;
+        }
+        // Let app-level Cmd shortcuts bubble on macOS.
         if ks.modifiers.platform {
             return;
         }
@@ -257,42 +362,162 @@ impl TerminalPanel {
         if delta_lines == 0 {
             return;
         }
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
         let next = if delta_lines > 0 {
-            self.scroll_offset
+            tab.scroll_offset
                 .saturating_add(delta_lines.unsigned_abs() * 3)
                 .min(SCROLLBACK_LINES)
         } else {
-            self.scroll_offset
+            tab.scroll_offset
                 .saturating_sub(delta_lines.unsigned_abs() * 3)
         };
-        if let Some(live) = &self.live
+        if let Some(live) = &tab.live
             && let Ok(guard) = live.lock()
             && let Ok(mut parser) = guard.parser.lock()
         {
             parser.screen_mut().set_scrollback(next);
-            self.scroll_offset = parser.screen().scrollback();
+            tab.scroll_offset = parser.screen().scrollback();
+            tab.selection = None;
             cx.notify();
         }
     }
 
-    fn adjust_size(&mut self, rows: u16, cols: u16) {
-        let rows = rows.clamp(8, 120);
-        let cols = cols.clamp(30, 240);
+    fn cell_at(&self, position: Point<Pixels>) -> Option<CellPos> {
+        let bounds = self.surface_bounds.get()?;
+        let x = (f32::from(position.x - bounds.origin.x) - SURFACE_PADDING).max(0.);
+        let y = (f32::from(position.y - bounds.origin.y) - SURFACE_PADDING).max(0.);
+        let col = ((x / self.cell_width.max(1.)).floor() as u16).min(self.cols.saturating_sub(1));
+        let row = ((y / self.line_height.max(1.)).floor() as u16).min(self.rows.saturating_sub(1));
+        Some(CellPos { row, col })
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle);
+        cx.stop_propagation();
+        let Some(pos) = self.cell_at(event.position) else {
+            return;
+        };
+        let cols = self.cols;
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        if event.click_count >= 3 {
+            tab.selection = Some(TerminalSelection {
+                anchor: CellPos {
+                    row: pos.row,
+                    col: 0,
+                },
+                head: CellPos {
+                    row: pos.row,
+                    col: cols.saturating_sub(1),
+                },
+                dragging: false,
+            });
+        } else if event.click_count == 2 {
+            let row_text = tab
+                .live
+                .as_ref()
+                .and_then(|live| live.lock().ok())
+                .and_then(|guard| {
+                    guard
+                        .parser
+                        .lock()
+                        .ok()
+                        .map(|p| row_plain_text(p.screen(), pos.row, cols))
+                })
+                .unwrap_or_default();
+            if let Some((start_col, end_col)) = word_bounds_in_row(&row_text, pos.col as usize) {
+                tab.selection = Some(TerminalSelection {
+                    anchor: CellPos {
+                        row: pos.row,
+                        col: start_col as u16,
+                    },
+                    head: CellPos {
+                        row: pos.row,
+                        col: end_col as u16,
+                    },
+                    dragging: false,
+                });
+            } else {
+                tab.selection = None;
+            }
+        } else {
+            tab.selection = Some(TerminalSelection {
+                anchor: pos,
+                head: pos,
+                dragging: true,
+            });
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_dragging = self
+            .active_tab()
+            .and_then(|tab| tab.selection)
+            .is_some_and(|sel| sel.dragging);
+        if !is_dragging {
+            return;
+        }
+        let Some(pos) = self.cell_at(event.position) else {
+            return;
+        };
+        if let Some(tab) = self.active_tab_mut()
+            && let Some(sel) = &mut tab.selection
+            && sel.head != pos
+        {
+            sel.head = pos;
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut()
+            && let Some(sel) = &mut tab.selection
+            && sel.dragging
+        {
+            sel.dragging = false;
+            if sel.is_empty() {
+                tab.selection = None;
+            }
+            cx.notify();
+        }
+    }
+
+    fn resize_all(&mut self, rows: u16, cols: u16, cx: &mut Context<Self>) {
+        let rows = rows.clamp(MIN_ROWS, MAX_ROWS);
+        let cols = cols.clamp(MIN_COLS, MAX_COLS);
         if rows == self.rows && cols == self.cols {
             return;
         }
         self.rows = rows;
         self.cols = cols;
-        if let Some(live) = &self.live
-            && let Ok(guard) = live.lock()
-        {
-            guard.pty.resize(rows, cols);
-            if let Ok(mut parser) = guard.parser.lock() {
-                parser
-                    .screen_mut()
-                    .set_size(non_zero_u16(rows), non_zero_u16(cols));
+        for tab in &mut self.tabs {
+            tab.selection = None;
+            if let Some(live) = &tab.live
+                && let Ok(guard) = live.lock()
+            {
+                guard.pty.resize(rows, cols);
+                if let Ok(mut parser) = guard.parser.lock() {
+                    parser
+                        .screen_mut()
+                        .set_size(non_zero_u16(rows), non_zero_u16(cols));
+                }
             }
         }
+        cx.notify();
     }
 
     fn snapshot_rows(
@@ -300,13 +525,17 @@ impl TerminalPanel {
         focused: bool,
         colors: &crate::ui::ThemeColors,
     ) -> (Vec<StyledRow>, Option<Option<i32>>) {
-        let Some(live) = &self.live else {
+        let Some(tab) = self.active_tab() else {
+            return (Vec::new(), None);
+        };
+        let Some(live) = &tab.live else {
             return (Vec::new(), None);
         };
         let Ok(guard) = live.lock() else {
             return (Vec::new(), None);
         };
         let exited = guard.exited;
+        let selection = tab.selection.filter(|sel| !sel.is_empty());
         let Ok(parser) = guard.parser.lock() else {
             return (Vec::new(), exited);
         };
@@ -337,20 +566,26 @@ impl TerminalPanel {
                 let end = text.len();
 
                 let is_cursor = cursor == Some((row, col));
+                let is_selected = selection.is_some_and(|sel| sel.contains(row, col));
                 let inverse = cell.inverse() ^ is_cursor;
+
                 let mut fg = map_color(cell.fgcolor(), colors.text, colors);
                 let mut bg = map_bg_color(cell.bgcolor(), colors);
                 if inverse {
-                    let orig_fg = fg;
+                    let prev_fg = fg;
                     fg = bg.unwrap_or(colors.editor_background);
                     bg = Some(if is_cursor && !focused {
-                        colors.text_muted.opacity(0.4)
+                        colors.text_muted
                     } else if is_cursor {
                         colors.text_accent
                     } else {
-                        orig_fg
+                        prev_fg
                     });
                 }
+                if is_selected {
+                    bg = Some(colors.text_accent.opacity(0.32));
+                }
+
                 let style = HighlightStyle {
                     color: Some(fg),
                     background_color: bg,
@@ -360,7 +595,7 @@ impl TerminalPanel {
                         color: Some(fg),
                         wavy: false,
                     }),
-                    ..HighlightStyle::default()
+                    ..Default::default()
                 };
                 if let Some((last_range, last_style)) = highlights.last_mut()
                     && last_range.end == start
@@ -371,18 +606,83 @@ impl TerminalPanel {
                     highlights.push((start..end, style));
                 }
             }
-            // Trim trailing plain spaces when cursor isn't on this row to keep layout lightweight.
-            if cursor.map(|(r, _)| r) != Some(row) {
-                let trimmed_len = text.trim_end_matches(' ').len();
-                if trimmed_len == 0 {
-                    text.clear();
-                    text.push(' ');
-                    highlights.clear();
-                }
-            }
             rendered.push((text, highlights));
         }
+
         (rendered, exited)
+    }
+}
+
+fn spawn_into_tab(tab: &mut TerminalTab, rows: u16, cols: u16, cx: &mut Context<TerminalPanel>) {
+    tab._pump_task = Task::ready(());
+    tab.live = None;
+    tab.error = None;
+    tab.scroll_offset = 0;
+    tab.selection = None;
+
+    let (program, args) = default_shell();
+    let env = shell_env();
+    match pty::spawn_sized(&program, &args, &env, tab.cwd.as_deref(), rows, cols) {
+        Ok(pty) => {
+            let mut reader = match pty.reader.try_clone() {
+                Ok(reader) => reader,
+                Err(error) => {
+                    tab.error = Some(error.to_string());
+                    return;
+                }
+            };
+            let parser = Arc::new(Mutex::new(vt100::Parser::new(
+                non_zero_u16(rows),
+                non_zero_u16(cols),
+                SCROLLBACK_LINES,
+            )));
+            let live = Arc::new(Mutex::new(LiveTerminal {
+                pty,
+                parser: parser.clone(),
+                exited: None,
+            }));
+            tab.live = Some(live.clone());
+
+            let (mut tx, mut rx) = mpsc::channel::<bool>(4);
+            let live_for_reader = Arc::downgrade(&live);
+            thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if let Ok(mut guard) = parser.lock() {
+                                guard.process(&buf[..n]);
+                            }
+                            let _ = tx.try_send(false);
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                if let Some(live) = live_for_reader.upgrade()
+                    && let Ok(mut guard) = live.lock()
+                {
+                    let code = match guard.pty.child.try_wait() {
+                        pty::Status::Exited(code) => code,
+                        pty::Status::Running => None,
+                    };
+                    guard.exited = Some(code);
+                }
+                let _ = tx.try_send(true);
+            });
+
+            tab._pump_task = cx.spawn(async move |this, cx| {
+                while let Some(_ended) = rx.next().await {
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Err(error) => {
+            tab.error = Some(t!("terminal-spawn-failed", error = error));
+        }
     }
 }
 
@@ -395,54 +695,166 @@ impl Render for TerminalPanel {
         let line_height = (font_size * 1.4).round();
         let focused = self.focus_handle.is_focused(window);
 
-        // Adapt terminal columns slightly to viewport height when needed.
-        let est_rows = ((f32::from(window.viewport_size().height) - 140.) / line_height)
-            .floor()
-            .max(12.) as u16;
-        self.adjust_size(est_rows.min(60), self.cols);
+        // Measure the exact advance width of one monospace cell for dynamic
+        // resizing and pixel-accurate mouse text selection.
+        let measure_run = TextRun {
+            len: 1,
+            font: gpui::font(font.clone()),
+            color: colors.text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let cell_width = f32::from(
+            window
+                .text_system()
+                .shape_line(SharedString::from("M"), px(font_size), &[measure_run], None)
+                .width,
+        )
+        .max(font_size * 0.5);
+        self.cell_width = cell_width;
+        self.line_height = line_height;
+
+        if let Some(bounds) = self.surface_bounds.get() {
+            let (rows, cols) = compute_grid_size(
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+                cell_width,
+                line_height,
+            );
+            if rows != self.rows || cols != self.cols {
+                self.resize_all(rows, cols, cx);
+            }
+        }
 
         let (lines, exited) = self.snapshot_rows(focused, &colors);
-        let cwd_label = self
-            .workspace
-            .as_deref()
-            .and_then(Path::file_name)
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| t!("panel-terminal"));
-        let status_color = if self.error.is_some() {
-            Color::Error
-        } else if exited.is_some() {
-            Color::Muted
-        } else if self.live.is_some() {
-            Color::Success
-        } else {
-            Color::Muted
-        };
+        let active_scroll = self.active_tab().map_or(0, |tab| tab.scroll_offset);
+        let active_error = self.active_tab().and_then(|tab| tab.error.clone());
+        let multiple_tabs = self.tabs.len() > 1;
+
+        let tab_pills: Vec<AnyElement> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let is_active = index == self.active;
+                let tab_exited = tab
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.lock().ok())
+                    .and_then(|g| g.exited);
+                let dot_color = if tab.error.is_some() {
+                    Color::Error
+                } else if tab_exited.is_some() {
+                    Color::Muted
+                } else if tab.live.is_some() {
+                    Color::Success
+                } else {
+                    Color::Muted
+                };
+                let label = match tab_exited {
+                    Some(Some(code)) if is_active => t!("terminal-exited-code", code = code),
+                    Some(None) if is_active => t!("terminal-exited"),
+                    _ => tab.title.clone(),
+                };
+                h_flex()
+                    .id(ElementId::Name(format!("terminal-tab:{}", tab.id).into()))
+                    .flex_none()
+                    .max_w(px(150.))
+                    .h(ui_px(22., cx))
+                    .pl(px(6.))
+                    .pr(if multiple_tabs { px(2.) } else { px(6.) })
+                    .gap(px(5.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if is_active {
+                        colors.border_variant
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .bg(if is_active {
+                        colors.elevated_surface_background
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .when(!is_active, |this| {
+                        this.hover(|style| style.bg(colors.ghost_element_hover))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(index, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_tab(index, cx);
+                        window.focus(&this.focus_handle);
+                    }))
+                    .child(Indicator::dot(dot_color))
+                    .child(
+                        div().min_w(px(0.)).child(
+                            Label::new(label)
+                                .size(LabelSize::XSmall)
+                                .color(if is_active {
+                                    Color::Default
+                                } else {
+                                    Color::Muted
+                                })
+                                .monospace()
+                                .truncate(),
+                        ),
+                    )
+                    .when(multiple_tabs, |this| {
+                        this.child(
+                            IconButton::new(
+                                ElementId::Name(format!("terminal-close:{}", tab.id).into()),
+                                IconName::Close,
+                            )
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .tooltip(Tooltip::text(t!("terminal-close-tab")))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.close_tab(index, cx);
+                                },
+                            )),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
 
         let toolbar = h_flex()
             .flex_none()
             .h(ui_px(30., cx))
-            .pl(px(10.))
+            .pl(px(6.))
             .pr(px(6.))
-            .gap(px(6.))
+            .gap(px(4.))
             .border_b_1()
             .border_color(colors.border_variant)
-            .child(Indicator::dot(status_color))
             .child(
-                div().flex_1().min_w(px(0.)).child(
-                    Label::new(match exited {
-                        Some(Some(code)) => t!("terminal-exited-code", code = code),
-                        Some(None) => t!("terminal-exited"),
-                        None => cwd_label,
-                    })
-                    .size(LabelSize::XSmall)
-                    .color(Color::Muted)
-                    .monospace()
-                    .truncate(),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .gap(px(3.))
+                    .children(tab_pills)
+                    .child(
+                        IconButton::new("terminal-new-tab", IconName::Plus)
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .tooltip(Tooltip::text(t!("terminal-new-tab")))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_tab(cx);
+                                window.focus(&this.focus_handle);
+                            })),
+                    ),
             )
-            .when(self.scroll_offset > 0, |this| {
+            .when(active_scroll > 0, |this| {
                 this.child(
-                    Label::new(format!("↑{}", self.scroll_offset))
+                    Label::new(format!("↑{active_scroll}"))
                         .size(LabelSize::XSmall)
                         .color(Color::Accent),
                 )
@@ -452,7 +864,7 @@ impl Render for TerminalPanel {
                     .size(ButtonSize::Compact)
                     .icon_size(IconSize::XSmall)
                     .tooltip(Tooltip::text(t!("terminal-copy")))
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_screen(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_selection_or_screen(cx))),
             )
             .child(
                 IconButton::new("terminal-clear", IconName::Dash)
@@ -469,18 +881,14 @@ impl Render for TerminalPanel {
                     .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
             );
 
-        let body: AnyElement = if let Some(error) = &self.error {
+        let body: AnyElement = if let Some(error) = active_error {
             v_flex()
                 .flex_1()
                 .items_center()
                 .justify_center()
                 .gap(px(8.))
                 .px(px(16.))
-                .child(
-                    Label::new(error.clone())
-                        .size(LabelSize::Small)
-                        .color(Color::Error),
-                )
+                .child(Label::new(error).size(LabelSize::Small).color(Color::Error))
                 .child(
                     Button::new("terminal-retry", t!("terminal-restart"))
                         .icon(IconName::Refresh)
@@ -488,24 +896,60 @@ impl Render for TerminalPanel {
                 )
                 .into_any_element()
         } else {
-            let focus = self.focus_handle.clone();
+            let bounds_cell = self.surface_bounds.clone();
+            let current_rows = self.rows;
+            let current_cols = self.cols;
+            let entity = cx.entity().downgrade();
+            let resize_observer = gpui::canvas(
+                move |bounds, _window, cx| {
+                    bounds_cell.set(Some(bounds));
+                    let (rows, cols) = compute_grid_size(
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                        cell_width,
+                        line_height,
+                    );
+                    if rows != current_rows || cols != current_cols {
+                        let entity = entity.clone();
+                        cx.defer(move |cx| {
+                            let _ = entity.update(cx, |this, cx| this.resize_all(rows, cols, cx));
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .size_full();
+
+            let _ = exited;
             v_flex()
                 .id("terminal-surface")
+                .relative()
                 .flex_1()
                 .min_h(px(0.))
                 .overflow_hidden()
-                .p(px(8.))
+                .p(px(SURFACE_PADDING))
                 .bg(colors.editor_background)
+                .cursor_text()
                 .font_family(font)
                 .text_size(px(font_size))
                 .line_height(px(line_height))
                 .track_focus(&self.focus_handle)
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    window.focus(&focus);
-                    cx.stop_propagation();
-                })
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus_handle);
+                        this.paste_clipboard(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_move(cx.listener(Self::on_mouse_move))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
                 .on_key_down(cx.listener(Self::on_key_down))
                 .on_scroll_wheel(cx.listener(|this, event, _, cx| this.on_scroll(event, cx)))
+                .child(resize_observer)
                 .children(lines.into_iter().map(|(text, highlights)| {
                     div()
                         .w_full()
@@ -523,6 +967,98 @@ impl Render for TerminalPanel {
 
 fn non_zero_u16(value: u16) -> NonZeroU16 {
     NonZeroU16::new(value.max(1)).expect("non-zero u16")
+}
+
+fn compute_grid_size(width: f32, height: f32, cell_width: f32, line_height: f32) -> (u16, u16) {
+    let usable_w = (width - SURFACE_PADDING * 2.).max(0.);
+    let usable_h = (height - SURFACE_PADDING * 2.).max(0.);
+    let cols = ((usable_w / cell_width.max(1.)).floor() as u16).clamp(MIN_COLS, MAX_COLS);
+    let rows = ((usable_h / line_height.max(1.)).floor() as u16).clamp(MIN_ROWS, MAX_ROWS);
+    (rows, cols)
+}
+
+fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
+    if !bracketed {
+        return text.as_bytes().to_vec();
+    }
+    let mut out = Vec::with_capacity(text.len() + 12);
+    out.extend_from_slice(b"\x1b[200~");
+    out.extend_from_slice(text.as_bytes());
+    out.extend_from_slice(b"\x1b[201~");
+    out
+}
+
+fn row_plain_text(screen: &vt100::Screen, row: u16, cols: u16) -> String {
+    let mut line = String::with_capacity(cols as usize);
+    for col in 0..cols {
+        if let Some(cell) = screen.cell(row, col) {
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let ch = cell.contents();
+            if ch.is_empty() {
+                line.push(' ');
+            } else {
+                line.push_str(ch);
+            }
+        }
+    }
+    line
+}
+
+fn extract_selection_text(screen: &vt100::Screen, selection: TerminalSelection) -> String {
+    if selection.is_empty() {
+        return String::new();
+    }
+    let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
+    let (start, end) = selection.ordered();
+    let last_row = end.row.min(rows.saturating_sub(1));
+    let mut out = Vec::new();
+    for row in start.row..=last_row {
+        let col_start = if row == start.row { start.col } else { 0 };
+        let col_end = if row == end.row {
+            end.col.min(cols.saturating_sub(1))
+        } else {
+            cols.saturating_sub(1)
+        };
+        let mut line = String::new();
+        for col in col_start..=col_end {
+            if let Some(cell) = screen.cell(row, col) {
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                let ch = cell.contents();
+                if ch.is_empty() {
+                    line.push(' ');
+                } else {
+                    line.push_str(ch);
+                }
+            }
+        }
+        out.push(line.trim_end_matches(' ').to_string());
+    }
+    out.join("\n")
+}
+
+fn word_bounds_in_row(line: &str, target_col: usize) -> Option<(usize, usize)> {
+    let chars: Vec<char> = line.chars().collect();
+    if target_col >= chars.len() {
+        return None;
+    }
+    let is_word = |c: char| !c.is_whitespace() && !matches!(c, '(' | ')' | '[' | ']' | '"' | '\'');
+    if !is_word(chars[target_col]) {
+        return None;
+    }
+    let mut start = target_col;
+    while start > 0 && is_word(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = target_col;
+    while end + 1 < chars.len() && is_word(chars[end + 1]) {
+        end += 1;
+    }
+    Some((start, end))
 }
 
 fn default_shell() -> (PathBuf, Vec<OsString>) {
@@ -698,5 +1234,50 @@ mod tests {
         assert!(screen.contents().contains("hello world"));
         assert_eq!(screen.cell(0, 0).unwrap().fgcolor(), vt100::Color::Idx(2));
         assert_eq!(screen.cell(0, 6).unwrap().fgcolor(), vt100::Color::Default);
+    }
+
+    #[test]
+    fn computes_grid_size_from_pixel_bounds_and_clamps() {
+        assert_eq!(compute_grid_size(416., 356., 8., 17.), (20, 50));
+        assert_eq!(compute_grid_size(20., 20., 8., 17.), (MIN_ROWS, MIN_COLS));
+        assert_eq!(
+            compute_grid_size(9000., 9000., 8., 17.),
+            (MAX_ROWS, MAX_COLS)
+        );
+    }
+
+    #[test]
+    fn selection_extracts_single_and_multiline_text_and_word_bounds() {
+        let mut parser = vt100::Parser::new(non_zero_u16(6), non_zero_u16(40), 100);
+        parser.process(b"cargo test --locked\r\npassed 42 tests\r\n");
+        let single = TerminalSelection {
+            anchor: CellPos { row: 0, col: 6 },
+            head: CellPos { row: 0, col: 9 },
+            dragging: false,
+        };
+        assert_eq!(extract_selection_text(parser.screen(), single), "test");
+
+        // Reversed drag direction (bottom-right to top-left) works identically.
+        let multi = TerminalSelection {
+            anchor: CellPos { row: 1, col: 8 },
+            head: CellPos { row: 0, col: 11 },
+            dragging: false,
+        };
+        assert_eq!(
+            extract_selection_text(parser.screen(), multi),
+            "--locked\npassed 42"
+        );
+
+        assert_eq!(word_bounds_in_row("cargo test --locked", 7), Some((6, 9)));
+        assert_eq!(word_bounds_in_row("cargo test --locked", 5), None);
+    }
+
+    #[test]
+    fn bracketed_paste_wraps_only_when_mode_is_enabled() {
+        assert_eq!(encode_paste("echo hi\n", false), b"echo hi\n");
+        assert_eq!(
+            encode_paste("echo hi\n", true),
+            b"\x1b[200~echo hi\n\x1b[201~"
+        );
     }
 }

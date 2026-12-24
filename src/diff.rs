@@ -28,7 +28,10 @@ const MAX_LINES_PER_FILE: usize = 1_500;
 const MAX_UNTRACKED_BYTES: u64 = 512 * 1024;
 
 pub enum DiffEvent {
-    OpenFile(PathBuf),
+    OpenFile {
+        path: PathBuf,
+        line: Option<u32>,
+    },
     AskAgent(String),
     /// A git write operation (stage, discard, commit) changed repository state.
     Changed,
@@ -85,6 +88,8 @@ pub enum LineKind {
 pub struct DiffLine {
     pub kind: LineKind,
     pub text: String,
+    /// 1-based line number in the working-tree file, used to jump there on click.
+    pub new_line: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +103,18 @@ pub struct FileDiff {
     pub additions: usize,
     pub deletions: usize,
     pub lines: Vec<DiffLine>,
+}
+
+impl FileDiff {
+    /// First changed 1-based line in the working-tree file, for jumping straight
+    /// to the diff when opening a file from the Changes panel.
+    pub fn first_changed_line(&self) -> Option<u32> {
+        self.lines
+            .iter()
+            .find(|line| matches!(line.kind, LineKind::Added | LineKind::Removed))
+            .and_then(|line| line.new_line)
+            .or_else(|| self.lines.iter().find_map(|line| line.new_line))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -550,6 +567,8 @@ impl DiffPanel {
                     .gap(px(1.))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(can_open, |this| {
+                        let open_path = full_path.clone();
+                        let first_line = file.first_changed_line();
                         this.child(
                             IconButton::new(
                                 ElementId::Name(format!("diff-open:{}", file.path).into()),
@@ -560,7 +579,10 @@ impl DiffPanel {
                             .tooltip(Tooltip::text(t!("chat-open-file")))
                             .on_click(cx.listener(
                                 move |_, _, _, cx| {
-                                    cx.emit(DiffEvent::OpenFile(full_path.clone()));
+                                    cx.emit(DiffEvent::OpenFile {
+                                        path: open_path.clone(),
+                                        line: first_line,
+                                    });
                                 },
                             )),
                         )
@@ -635,11 +657,16 @@ impl DiffPanel {
                     ),
             );
 
-        let body = expanded.then(|| self.render_file_lines(file, cx));
+        let body = expanded.then(|| self.render_file_lines(&full_path, file, cx));
         v_flex().child(header).children(body).into_any_element()
     }
 
-    fn render_file_lines(&self, file: &FileDiff, cx: &mut Context<Self>) -> AnyElement {
+    fn render_file_lines(
+        &self,
+        full_path: &Path,
+        file: &FileDiff,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let font = Settings::get(cx).buffer_font_family.clone();
         if file.binary {
@@ -671,11 +698,9 @@ impl DiffPanel {
             .map(|line| line.text.replace('\t', "    "))
             .collect();
         let highlights = line_highlights(&file.path, shown, &texts, &colors.syntax);
-        let lines = shown
-            .iter()
-            .zip(texts)
-            .zip(highlights)
-            .map(|((line, text), spans)| {
+        let can_jump = file.status != FileStatus::Deleted;
+        let lines = shown.iter().zip(texts).zip(highlights).enumerate().map(
+            |(line_ix, ((line, text), spans))| {
                 let (sign, background, text_color) = match line.kind {
                     LineKind::Hunk => (
                         "",
@@ -686,9 +711,24 @@ impl DiffPanel {
                     LineKind::Added => ("+", Some(colors.success.opacity(0.14)), colors.text),
                     LineKind::Removed => ("−", Some(colors.error.opacity(0.14)), colors.text),
                 };
+                let target_line = can_jump.then_some(line.new_line).flatten();
                 h_flex()
+                    .id(ElementId::Name(
+                        format!("diff-line:{}:{line_ix}", file.path).into(),
+                    ))
                     .items_start()
                     .when_some(background, |this, background| this.bg(background))
+                    .when_some(target_line, |this, target| {
+                        let path = full_path.to_path_buf();
+                        this.cursor_pointer()
+                            .hover(|style| style.bg(colors.ghost_element_hover))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(DiffEvent::OpenFile {
+                                    path: path.clone(),
+                                    line: Some(target),
+                                });
+                            }))
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -719,7 +759,8 @@ impl DiffPanel {
                                 ))
                             }),
                     )
-            });
+            },
+        );
         v_flex()
             .mx(px(4.))
             .mb(px(6.))
@@ -1468,9 +1509,11 @@ fn untracked_file(root: &Path, path: &str) -> FileDiff {
             let text = String::from_utf8_lossy(&bytes);
             file.lines = text
                 .lines()
-                .map(|line| DiffLine {
+                .enumerate()
+                .map(|(ix, line)| DiffLine {
                     kind: LineKind::Added,
                     text: line.to_string(),
+                    new_line: Some((ix + 1) as u32),
                 })
                 .collect();
             file.additions = file.lines.len();
@@ -1484,9 +1527,11 @@ fn untracked_file(root: &Path, path: &str) -> FileDiff {
 pub fn parse_diff(output: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
     let mut in_hunk = false;
+    let mut next_new_line: Option<u32> = None;
     for line in output.lines() {
         if let Some(rest) = line.strip_prefix("diff --git ") {
             in_hunk = false;
+            next_new_line = None;
             let path = rest
                 .split_once(" b/")
                 .map(|(_, path)| path)
@@ -1510,9 +1555,12 @@ pub fn parse_diff(output: &str) -> Vec<FileDiff> {
         };
         if line.starts_with("@@") {
             in_hunk = true;
+            let hunk_new = parse_hunk_new_start(line);
+            next_new_line = hunk_new;
             file.lines.push(DiffLine {
                 kind: LineKind::Hunk,
                 text: line.to_string(),
+                new_line: hunk_new.map(|n| n.max(1)),
             });
             continue;
         }
@@ -1540,17 +1588,43 @@ pub fn parse_diff(output: &str) -> Vec<FileDiff> {
             // "\ No newline at end of file" and anything unexpected.
             _ => continue,
         };
-        match kind {
-            LineKind::Added => file.additions += 1,
-            LineKind::Removed => file.deletions += 1,
-            _ => {}
-        }
+        let new_line = match kind {
+            LineKind::Added => {
+                file.additions += 1;
+                let current = next_new_line;
+                if let Some(n) = &mut next_new_line {
+                    *n = n.saturating_add(1);
+                }
+                current.map(|n| n.max(1))
+            }
+            LineKind::Removed => {
+                file.deletions += 1;
+                next_new_line.map(|n| n.max(1))
+            }
+            LineKind::Context => {
+                let current = next_new_line;
+                if let Some(n) = &mut next_new_line {
+                    *n = n.saturating_add(1);
+                }
+                current.map(|n| n.max(1))
+            }
+            LineKind::Hunk => None,
+        };
         file.lines.push(DiffLine {
             kind,
             text: text.to_string(),
+            new_line,
         });
     }
     files
+}
+
+fn parse_hunk_new_start(header: &str) -> Option<u32> {
+    let rest = header.strip_prefix("@@ ")?;
+    let (_, rest) = rest.split_once(' ')?;
+    let (new_part, _) = rest.split_once(' ')?;
+    let (start, _) = parse_range(new_part.strip_prefix('+'))?;
+    Some(start)
 }
 
 /// Syntax colors for each diff line, as ranges within the line's text. The
@@ -1631,18 +1705,22 @@ mod tests {
             DiffLine {
                 kind: LineKind::Hunk,
                 text: "@@ -1,2 +1,2 @@".into(),
+                new_line: Some(1),
             },
             DiffLine {
                 kind: LineKind::Context,
                 text: "fn main() {".into(),
+                new_line: Some(1),
             },
             DiffLine {
                 kind: LineKind::Removed,
                 text: "    let a = 1;".into(),
+                new_line: Some(2),
             },
             DiffLine {
                 kind: LineKind::Added,
                 text: "    let b = \"two\";".into(),
+                new_line: Some(2),
             },
         ];
         let texts: Vec<String> = lines.iter().map(|line| line.text.clone()).collect();
@@ -1939,6 +2017,10 @@ Binary files a/logo.png and b/logo.png differ
         assert_eq!((files[0].additions, files[0].deletions), (1, 1));
         assert_eq!(files[0].lines.len(), 4);
         assert_eq!(files[0].lines[0].kind, LineKind::Hunk);
+        assert_eq!(files[0].lines[1].new_line, Some(1));
+        assert_eq!(files[0].lines[2].new_line, Some(2));
+        assert_eq!(files[0].lines[3].new_line, Some(2));
+        assert_eq!(files[0].first_changed_line(), Some(2));
         assert_eq!(files[1].status, FileStatus::Added);
         assert_eq!(files[1].additions, 1);
         assert_eq!(files[2].status, FileStatus::Deleted);
