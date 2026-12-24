@@ -2361,15 +2361,10 @@ impl ChatView {
                     .limits
                     .iter()
                     .map(|limit| PlanLimitSummary {
-                        label: usage::limit_name(limit.window_minutes),
+                        label: limit.short_label(),
                         used_percent: limit.used_percent,
                         resets_in: limit.resets_at.map(|at| {
-                            t!(
-                                "chat-resets-in",
-                                time = usage::format_until(Duration::from_millis(
-                                    at.saturating_sub(now)
-                                ))
-                            )
+                            usage::format_until(Duration::from_millis(at.saturating_sub(now)))
                         }),
                     })
                     .collect()

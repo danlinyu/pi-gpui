@@ -836,7 +836,7 @@ impl ChatView {
                     t!(
                         "chat-limit-used",
                         percent = format!("{:.0}", limit.used_percent),
-                        limit = usage::limit_name(limit.window_minutes)
+                        limit = limit.display_name()
                     ),
                     resets,
                 ));

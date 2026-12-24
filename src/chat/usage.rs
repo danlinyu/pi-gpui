@@ -72,6 +72,22 @@ pub(super) struct PlanLimit {
     pub used_percent: f32,
     /// Unix milliseconds.
     pub resets_at: Option<u64>,
+    /// Optional provider-supplied label (e.g. "Premium", "Quota").
+    pub label: Option<String>,
+}
+
+impl PlanLimit {
+    pub fn display_name(&self) -> String {
+        self.label
+            .clone()
+            .unwrap_or_else(|| limit_name(self.window_minutes))
+    }
+
+    pub fn short_label(&self) -> String {
+        self.label
+            .clone()
+            .unwrap_or_else(|| short_limit_name(self.window_minutes))
+    }
 }
 
 /// What the bridge extension reports.
@@ -110,6 +126,11 @@ impl Extra {
                         window_minutes: limit["windowMinutes"].as_u64()?,
                         used_percent: limit["usedPercent"].as_f64()? as f32,
                         resets_at: limit["resetsAt"].as_u64(),
+                        label: limit["label"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
                     })
                 })
                 .collect(),
@@ -256,13 +277,27 @@ pub(super) fn is_local_endpoint(url: &str) -> bool {
     false
 }
 
-/// "5-hour limit", "weekly limit".
+/// "5-hour limit", "weekly limit", "monthly limit".
 pub(super) fn limit_name(window_minutes: u64) -> String {
     match window_minutes {
+        40_320..=44_640 => t!("limit-monthly"),
         10_080 => t!("limit-weekly"),
         1_440 => t!("limit-daily"),
+        0 => t!("limit-quota"),
         minutes if minutes % 60 == 0 => t!("limit-hours", hours = minutes / 60),
         minutes => t!("limit-minutes", minutes = minutes),
+    }
+}
+
+/// Compact window label for the bottom status bar ("5h", "Weekly", "Monthly").
+pub(super) fn short_limit_name(window_minutes: u64) -> String {
+    match window_minutes {
+        40_320..=44_640 => t!("status-limit-monthly"),
+        10_080 => t!("status-limit-weekly"),
+        1_440 => t!("status-limit-daily"),
+        0 => t!("status-limit-quota"),
+        minutes if minutes % 60 == 0 => format!("{}h", minutes / 60),
+        minutes => format!("{minutes}m"),
     }
 }
 
@@ -315,6 +350,12 @@ mod tests {
         );
         assert_eq!(limit_name(300), "5-hour limit");
         assert_eq!(limit_name(10_080), "weekly limit");
+        assert_eq!(limit_name(43_200), "monthly limit");
+        assert_eq!(limit_name(0), "quota limit");
+        assert_eq!(short_limit_name(300), "5h");
+        assert_eq!(short_limit_name(10_080), "Weekly");
+        assert_eq!(short_limit_name(43_200), "Monthly");
+        assert_eq!(short_limit_name(0), "Quota");
     }
 
     #[test]
