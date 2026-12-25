@@ -236,8 +236,14 @@ pub fn reveal_in_file_manager(path: &std::path::Path) {
     }
 }
 
-/// Opens a file in Zed when it is installed, otherwise in the default editor.
+/// Opens a file in Zed, Cursor, or VS Code (jumping to `line` when supported),
+/// otherwise falls back to the system default editor.
 pub fn open_in_editor(path: &std::path::Path) {
+    open_in_editor_at(path, None);
+}
+
+/// Opens a file in an installed desktop editor, jumping directly to 1-based `line` when possible.
+pub fn open_in_editor_at(path: &std::path::Path, line: Option<u32>) {
     use std::process::Command;
 
     // Zed opens files over ssh by itself; other editors get no path that
@@ -245,41 +251,98 @@ pub fn open_in_editor(path: &std::path::Path) {
     if let Some((host, there)) = crate::remote_path::split(path) {
         let mut link = format!("zed://ssh/{host}");
         push_percent_encoded(&mut link, there.to_string_lossy().as_bytes(), b"/-._~");
+        if let Some(line) = line {
+            link.push_str(&format!(":{line}"));
+        }
         if let Err(error) = open_link(&link) {
             eprintln!("pi-gpui: could not open {link}: {error}");
         }
         return;
     }
 
+    let path_with_line = line.map(|l| format!("{}:{l}", path.display()));
     let result = if cfg!(target_os = "macos") {
-        let zed = std::path::Path::new("/Applications/Zed.app");
-        let mut command = Command::new("open");
-        if zed.exists() {
-            command.arg("-a").arg(zed);
-        } else {
-            command.arg("-t");
-        }
-        command.arg(path).spawn().map(drop)
-    } else if cfg!(target_os = "windows") {
-        match crate::pi::find_on_path("zed") {
-            Some(zed) => Command::new(zed).arg(path).spawn().map(drop),
-            // `start` (a cmd built-in) opens the file with its associated app.
-            None => {
-                let mut command = Command::new("cmd");
-                command.args(["/C", "start", ""]).arg(path);
-                hide_console(&mut command);
-                command.spawn().map(drop)
+        if let Some(zed) = crate::pi::find_on_path("zed") {
+            let mut command = Command::new(zed);
+            if let Some(target) = &path_with_line {
+                command.arg(target);
+            } else {
+                command.arg(path);
             }
-        }
-    } else {
-        // Zed's CLI is `zed`, or `zeditor` in some distributions' packages.
-        match ["zed", "zeditor"]
+            command.spawn().map(drop)
+        } else if let Some(cli) = ["cursor", "code"]
             .into_iter()
-            .find(|program| crate::pi::find_on_path(program).is_some())
+            .find_map(crate::pi::find_on_path)
         {
-            Some(zed) => Command::new(zed).arg(path).spawn().map(drop),
-            None => Command::new("xdg-open").arg(path).spawn().map(drop),
+            let mut command = Command::new(cli);
+            if let Some(target) = &path_with_line {
+                command.arg("--goto").arg(target);
+            } else {
+                command.arg(path);
+            }
+            command.spawn().map(drop)
+        } else {
+            let zed = std::path::Path::new("/Applications/Zed.app");
+            let mut command = Command::new("open");
+            if zed.exists() {
+                command.arg("-a").arg(zed);
+            } else {
+                command.arg("-t");
+            }
+            command.arg(path).spawn().map(drop)
         }
+    } else if cfg!(target_os = "windows") {
+        if let Some(zed) = crate::pi::find_on_path("zed") {
+            let mut command = Command::new(zed);
+            if let Some(target) = &path_with_line {
+                command.arg(target);
+            } else {
+                command.arg(path);
+            }
+            command.spawn().map(drop)
+        } else if let Some(cli) = ["cursor", "code"]
+            .into_iter()
+            .find_map(crate::pi::find_on_path)
+        {
+            let mut command = Command::new(cli);
+            if let Some(target) = &path_with_line {
+                command.arg("--goto").arg(target);
+            } else {
+                command.arg(path);
+            }
+            hide_console(&mut command);
+            command.spawn().map(drop)
+        } else {
+            // `start` (a cmd built-in) opens the file with its associated app.
+            let mut command = Command::new("cmd");
+            command.args(["/C", "start", ""]).arg(path);
+            hide_console(&mut command);
+            command.spawn().map(drop)
+        }
+    } else if let Some(zed) = ["zed", "zeditor"]
+        .into_iter()
+        .find_map(crate::pi::find_on_path)
+    {
+        let mut command = Command::new(zed);
+        if let Some(target) = &path_with_line {
+            command.arg(target);
+        } else {
+            command.arg(path);
+        }
+        command.spawn().map(drop)
+    } else if let Some(cli) = ["cursor", "code"]
+        .into_iter()
+        .find_map(crate::pi::find_on_path)
+    {
+        let mut command = Command::new(cli);
+        if let Some(target) = &path_with_line {
+            command.arg("--goto").arg(target);
+        } else {
+            command.arg(path);
+        }
+        command.spawn().map(drop)
+    } else {
+        Command::new("xdg-open").arg(path).spawn().map(drop)
     };
     if let Err(error) = result {
         eprintln!("pi-gpui: could not open {}: {error}", path.display());

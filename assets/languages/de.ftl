@@ -1100,3 +1100,42 @@ status-limit-monthly = Monat
 status-limit-weekly = Woche
 status-limit-daily = Tag
 status-limit-quota = Kontingent
+changes-branch-none = Keine Branch-Commits vor { $base }.
+changes-ci-failed = { $count } fehlgeschlagen
+changes-create-pr = PR erstellen
+changes-create-pr-tooltip = Pull Request auf GitHub erstellen oder öffnen
+changes-discard-hunk = Diesen Abschnitt verwerfen
+changes-discard-hunk-confirm = Abschnitt #{ $hunk } in { $path } verwerfen? Dies kann nicht rückgängig gemacht werden.
+changes-fix-ci = CI beheben
+changes-fix-ci-tooltip = Aktiven Agenten bitten, fehlgeschlagene CI-Prüfungen zu beheben
+changes-open-in-editor = In externem Editor öffnen
+changes-pr-checking = PR wird geprüft…
+changes-pr-created = Pull Request erstellt
+changes-publish-branch = Veröffentlichen
+changes-publish-branch-tooltip = { $branch } pushen und Upstream festlegen
+changes-push = Push
+changes-push-ahead-behind = Branch pushen ({ $ahead } voraus, { $behind } zurück)
+changes-push-tooltip = Committete Änderungen zum Remote pushen
+changes-pushed-branch = { $branch } gepusht
+changes-review-add-comment = Review-Kommentar zu dieser Zeile hinzufügen
+changes-review-clear = Alle Review-Kommentare löschen
+changes-review-comment-placeholder = Review-Kommentar für den Agenten schreiben…
+changes-review-count =
+    { $count ->
+        [one] 1 Review-Kommentar
+       *[other] { $count } Review-Kommentare
+    }
+changes-review-delete = Kommentar löschen
+changes-review-edit = Kommentar bearbeiten
+changes-review-save = Speichern
+changes-review-send = An Agent senden
+changes-scope-branch = Branch
+changes-scope-branch-tooltip = Alle Branch-Commits gegen { $base } anzeigen
+changes-scope-working = Arbeitsbaum
+changes-scope-working-tooltip = Nicht committete Änderungen anzeigen
+changes-stage-hunk = Diesen Abschnitt stagen
+changes-unstage-hunk = Staging für Abschnitt aufheben
+changes-view-split = Geteilt
+changes-view-split-tooltip = Nebeneinander-Diff-Ansicht
+changes-view-unified = Vereint
+changes-view-unified-tooltip = Vereinte Diff-Ansicht

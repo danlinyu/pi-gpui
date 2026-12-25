@@ -1100,3 +1100,42 @@ status-limit-monthly = Mensual
 status-limit-weekly = Semanal
 status-limit-daily = Diario
 status-limit-quota = Cuota
+changes-branch-none = No hay commits de rama por delante de { $base }.
+changes-ci-failed = { $count } con error
+changes-create-pr = Crear PR
+changes-create-pr-tooltip = Crear o abrir un pull request en GitHub
+changes-discard-hunk = Descartar este bloque
+changes-discard-hunk-confirm = ¿Descartar el bloque #{ $hunk } en { $path }? Esta acción no se puede deshacer.
+changes-fix-ci = Corregir CI
+changes-fix-ci-tooltip = Pedir al agente activo que investigue y corrija los fallos de CI
+changes-open-in-editor = Abrir en editor externo
+changes-pr-checking = Comprobando PR…
+changes-pr-created = Pull request creado
+changes-publish-branch = Publicar
+changes-publish-branch-tooltip = Subir { $branch } y configurar seguimiento remoto
+changes-push = Push
+changes-push-ahead-behind = Subir rama ({ $ahead } delante, { $behind } detrás)
+changes-push-tooltip = Subir cambios confirmados al remoto
+changes-pushed-branch = Subido { $branch }
+changes-review-add-comment = Añadir comentario de revisión en esta línea
+changes-review-clear = Borrar todos los comentarios
+changes-review-comment-placeholder = Escribe un comentario de revisión para el agente…
+changes-review-count =
+    { $count ->
+        [one] 1 comentario de revisión
+       *[other] { $count } comentarios de revisión
+    }
+changes-review-delete = Eliminar comentario
+changes-review-edit = Editar comentario
+changes-review-save = Guardar
+changes-review-send = Enviar al agente
+changes-scope-branch = Rama
+changes-scope-branch-tooltip = Mostrar todos los commits de la rama frente a { $base }
+changes-scope-working = Trabajo
+changes-scope-working-tooltip = Mostrar cambios sin confirmar
+changes-stage-hunk = Preparar este bloque
+changes-unstage-hunk = Quitar este bloque de preparación
+changes-view-split = Dividida
+changes-view-split-tooltip = Vista de diferencias lado a lado
+changes-view-unified = Unificada
+changes-view-unified-tooltip = Vista de diferencias unificada

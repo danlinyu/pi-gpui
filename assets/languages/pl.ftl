@@ -1114,3 +1114,42 @@ status-limit-monthly = Miesiąc
 status-limit-weekly = Tydzień
 status-limit-daily = Dzień
 status-limit-quota = Limit
+changes-branch-none = Brak commitów na gałęzi przed { $base }.
+changes-ci-failed = { $count } nieudane
+changes-create-pr = Utwórz PR
+changes-create-pr-tooltip = Utwórz lub otwórz pull request na GitHubie
+changes-discard-hunk = Odrzuć ten fragment
+changes-discard-hunk-confirm = Odrzucić fragment #{ $hunk } w { $path }? Tej operacji nie można cofnąć.
+changes-fix-ci = Napraw CI
+changes-fix-ci-tooltip = Poproś aktywnego agenta o naprawę nieudanych testów CI
+changes-open-in-editor = Otwórz w zewnętrznym edytorze
+changes-pr-checking = Sprawdzanie PR…
+changes-pr-created = Utworzono pull request
+changes-publish-branch = Opublikuj
+changes-publish-branch-tooltip = Wypchnij { $branch } i ustaw gałąź śledzącą
+changes-push = Wypchnij
+changes-push-ahead-behind = Wypchnij gałąź ({ $ahead } do przodu, { $behind } w tyle)
+changes-push-tooltip = Wypchnij zatwierdzone zmiany do repozytorium zdalnego
+changes-pushed-branch = Wypchnięto { $branch }
+changes-review-add-comment = Dodaj komentarz recenzji do tej linii
+changes-review-clear = Wyczyść wszystkie komentarze
+changes-review-comment-placeholder = Napisz komentarz recenzji dla agenta…
+changes-review-count =
+    { $count ->
+        [one] 1 komentarz recenzji
+       *[other] { $count } komentarzy recenzji
+    }
+changes-review-delete = Usuń komentarz
+changes-review-edit = Edytuj komentarz
+changes-review-save = Zapisz
+changes-review-send = Wyślij do agenta
+changes-scope-branch = Gałąź
+changes-scope-branch-tooltip = Pokaż wszystkie commity gałęzi względem { $base }
+changes-scope-working = Roboczy
+changes-scope-working-tooltip = Pokaż niezatwierdzone zmiany
+changes-stage-hunk = Dodaj ten fragment do indeksu
+changes-unstage-hunk = Usuń ten fragment z indeksu
+changes-view-split = Podzielony
+changes-view-split-tooltip = Widok różnic obok siebie
+changes-view-unified = Jednolity
+changes-view-unified-tooltip = Jednolity widok różnic

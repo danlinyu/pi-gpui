@@ -1100,3 +1100,42 @@ status-limit-monthly = Mensuel
 status-limit-weekly = Hebdo
 status-limit-daily = Jour
 status-limit-quota = Quota
+changes-branch-none = Aucun commit de branche en avance sur { $base }.
+changes-ci-failed = { $count } échec(s)
+changes-create-pr = Créer PR
+changes-create-pr-tooltip = Créer ou ouvrir une pull request sur GitHub
+changes-discard-hunk = Annuler ce bloc
+changes-discard-hunk-confirm = Annuler le bloc #{ $hunk } dans { $path } ? Cette action est irréversible.
+changes-fix-ci = Corriger CI
+changes-fix-ci-tooltip = Demander à l'agent actif de corriger les vérifications CI en échec
+changes-open-in-editor = Ouvrir dans l'éditeur externe
+changes-pr-checking = Vérification PR…
+changes-pr-created = Pull request créée
+changes-publish-branch = Publier
+changes-publish-branch-tooltip = Pousser { $branch } et définir la branche distante
+changes-push = Pousser
+changes-push-ahead-behind = Pousser la branche ({ $ahead } en avance, { $behind } en retard)
+changes-push-tooltip = Pousser les commits vers le dépôt distant
+changes-pushed-branch = { $branch } poussée
+changes-review-add-comment = Ajouter un commentaire de revue sur cette ligne
+changes-review-clear = Effacer tous les commentaires
+changes-review-comment-placeholder = Écrire un commentaire de revue pour l'agent…
+changes-review-count =
+    { $count ->
+        [one] 1 commentaire de revue
+       *[other] { $count } commentaires de revue
+    }
+changes-review-delete = Supprimer le commentaire
+changes-review-edit = Modifier le commentaire
+changes-review-save = Enregistrer
+changes-review-send = Envoyer à l'agent
+changes-scope-branch = Branche
+changes-scope-branch-tooltip = Afficher tous les commits de la branche par rapport à { $base }
+changes-scope-working = Local
+changes-scope-working-tooltip = Afficher les modifications non validées
+changes-stage-hunk = Indexer ce bloc
+changes-unstage-hunk = Désindexer ce bloc
+changes-view-split = Côte à côte
+changes-view-split-tooltip = Vue diff côte à côte
+changes-view-unified = Unifiée
+changes-view-unified-tooltip = Vue diff unifiée

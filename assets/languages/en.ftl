@@ -1111,3 +1111,42 @@ status-limit-monthly = Monthly
 status-limit-weekly = Weekly
 status-limit-daily = Daily
 status-limit-quota = Quota
+changes-branch-none = No branch commits ahead of { $base }.
+changes-ci-failed = { $count } failed
+changes-create-pr = Create PR
+changes-create-pr-tooltip = Create or open a pull request on GitHub
+changes-discard-hunk = Discard this hunk
+changes-discard-hunk-confirm = Discard hunk #{ $hunk } in { $path }? This cannot be undone.
+changes-fix-ci = Fix CI
+changes-fix-ci-tooltip = Ask the active agent to investigate and fix failing CI checks
+changes-open-in-editor = Open in external editor
+changes-pr-checking = Checking PR…
+changes-pr-created = Pull request created
+changes-publish-branch = Publish
+changes-publish-branch-tooltip = Push { $branch } and set upstream tracking
+changes-push = Push
+changes-push-ahead-behind = Push branch ({ $ahead } ahead, { $behind } behind)
+changes-push-tooltip = Push committed changes to remote
+changes-pushed-branch = Pushed { $branch }
+changes-review-add-comment = Add review comment on this line
+changes-review-clear = Clear all review comments
+changes-review-comment-placeholder = Write a review comment for the agent…
+changes-review-count =
+    { $count ->
+        [one] 1 review comment
+       *[other] { $count } review comments
+    }
+changes-review-delete = Delete comment
+changes-review-edit = Edit comment
+changes-review-save = Save
+changes-review-send = Send to agent
+changes-scope-branch = Branch
+changes-scope-branch-tooltip = Show all branch commits vs { $base }
+changes-scope-working = Working
+changes-scope-working-tooltip = Show uncommitted working-tree changes
+changes-stage-hunk = Stage this hunk
+changes-unstage-hunk = Unstage this hunk
+changes-view-split = Split
+changes-view-split-tooltip = Side-by-side diff view
+changes-view-unified = Unified
+changes-view-unified-tooltip = Unified diff view

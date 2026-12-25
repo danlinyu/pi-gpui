@@ -1100,3 +1100,42 @@ status-limit-monthly = Mensal
 status-limit-weekly = Semanal
 status-limit-daily = Diário
 status-limit-quota = Cota
+changes-branch-none = Nenhum commit na branch à frente de { $base }.
+changes-ci-failed = { $count } falhou
+changes-create-pr = Criar PR
+changes-create-pr-tooltip = Criar ou abrir um pull request no GitHub
+changes-discard-hunk = Descartar este bloco
+changes-discard-hunk-confirm = Descartar o bloco #{ $hunk } em { $path }? Isso não pode ser desfeito.
+changes-fix-ci = Corrigir CI
+changes-fix-ci-tooltip = Pedir ao agente ativo para investigar e corrigir falhas de CI
+changes-open-in-editor = Abrir no editor externo
+changes-pr-checking = Verificando PR…
+changes-pr-created = Pull request criado
+changes-publish-branch = Publicar
+changes-publish-branch-tooltip = Enviar { $branch } e configurar rastreamento remoto
+changes-push = Push
+changes-push-ahead-behind = Enviar branch ({ $ahead } à frente, { $behind } atrás)
+changes-push-tooltip = Enviar alterações confirmadas ao remoto
+changes-pushed-branch = { $branch } enviada
+changes-review-add-comment = Adicionar comentário de revisão nesta linha
+changes-review-clear = Limpar todos os comentários
+changes-review-comment-placeholder = Escreva um comentário de revisão para o agente…
+changes-review-count =
+    { $count ->
+        [one] 1 comentário de revisão
+       *[other] { $count } comentários de revisão
+    }
+changes-review-delete = Excluir comentário
+changes-review-edit = Editar comentário
+changes-review-save = Salvar
+changes-review-send = Enviar ao agente
+changes-scope-branch = Branch
+changes-scope-branch-tooltip = Mostrar todos os commits da branch em relação a { $base }
+changes-scope-working = Local
+changes-scope-working-tooltip = Mostrar alterações não confirmadas
+changes-stage-hunk = Preparar este bloco
+changes-unstage-hunk = Remover este bloco da preparação
+changes-view-split = Dividido
+changes-view-split-tooltip = Visualização lado a lado
+changes-view-unified = Unificado
+changes-view-unified-tooltip = Visualização unificada
