@@ -8,13 +8,13 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::channel::mpsc;
 use serde_json::Value;
 
+use crate::machine;
 use crate::pi::Installation;
 
 /// Not a provider: asking pi to log in to it makes pi list the real ones.
@@ -36,26 +36,21 @@ pub struct ProviderStatus {
     pub stored: bool,
 }
 
-fn command(installation: &Installation) -> Command {
-    installation.command()
-}
+/// Long enough for a provider that is asked over the network.
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The providers pi can log in to, with their state. Blocking: runs pi
 /// once to list them and once per provider to check it, a few at a time.
 pub fn providers(installation: &Installation) -> Result<Vec<ProviderStatus>, String> {
-    let listed = command(installation)
-        .args(["auth", "login", NO_PROVIDER])
-        .stdin(Stdio::null())
-        .output()
+    let listed = installation
+        .run(&["auth", "login", NO_PROVIDER], TIMEOUT)
         .map_err(|error| t!("login-could-not-run-pi", error = error))?;
     let ids = list_after(&String::from_utf8_lossy(&listed.stderr), "Providers:");
     if ids.is_empty() {
         return Err(t!("login-no-provider-list"));
     }
-    let stored = command(installation)
-        .args(["auth", "logout", NO_PROVIDER])
-        .stdin(Stdio::null())
-        .output()
+    let stored = installation
+        .run(&["auth", "logout", NO_PROVIDER], TIMEOUT)
         .map(|output| {
             list_after(
                 &String::from_utf8_lossy(&output.stderr),
@@ -91,18 +86,15 @@ pub fn providers(installation: &Installation) -> Result<Vec<ProviderStatus>, Str
 }
 
 fn check(installation: &Installation, provider: &str) -> AuthState {
-    let Ok(output) = command(installation)
-        .args([
-            "auth",
-            "check",
-            "--provider",
-            provider,
-            "--json",
-            "--no-refresh",
-        ])
-        .stdin(Stdio::null())
-        .output()
-    else {
+    let arguments = [
+        "auth",
+        "check",
+        "--provider",
+        provider,
+        "--json",
+        "--no-refresh",
+    ];
+    let Ok(output) = installation.run(&arguments, TIMEOUT) else {
         return AuthState::Invalid;
     };
     let result: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
@@ -129,12 +121,10 @@ fn list_after(text: &str, prefix: &str) -> Vec<String> {
 
 /// `pi auth logout <provider>`. Blocking.
 pub fn logout(installation: &Installation, provider: &str) -> Result<(), String> {
-    let output = command(installation)
-        .args(["auth", "logout", provider])
-        .stdin(Stdio::null())
-        .output()
+    let output = installation
+        .run(&["auth", "logout", provider], TIMEOUT)
         .map_err(|error| t!("login-could-not-run-pi", error = error))?;
-    if output.status.success() {
+    if output.success {
         Ok(())
     } else {
         Err(last_line(&String::from_utf8_lossy(&output.stderr))
@@ -188,7 +178,18 @@ impl LoginProcess {
             reader,
             child,
             keep_alive,
-        } = crate::pty::spawn(&installation.executable, &args, &env)?;
+        } = match &installation.launch.host {
+            // The browser is here and pi is there, so the sign-in must not
+            // wait for a page to come back to the server.
+            Some(host) => {
+                if !api_key {
+                    args.push("--no-browser".into());
+                }
+                let (program, args) = machine::terminal(host, installation, &args);
+                crate::pty::spawn(&program, &args, &env[env.len() - 2..])?
+            }
+            None => crate::pty::spawn(&installation.executable, &args, &env)?,
+        };
         let child = Arc::new(Mutex::new(child));
         let (sender, receiver) = mpsc::unbounded();
         let waiter = child.clone();

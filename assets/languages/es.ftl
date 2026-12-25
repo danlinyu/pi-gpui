@@ -87,6 +87,9 @@ hub-new-session = Nueva sesión
 hub-close-question = ¿Cerrar «{ $title }»?
 hub-close-about = pi sigue trabajando en esta sesión. Al cerrarla se detiene el trabajo. La sesión se conserva.
 hub-close = Cerrar
+hub-stop-pi = Detener pi
+hub-stop-question = ¿Detener pi en «{ $title }»?
+hub-stop = Detener
 hub-cancel = Cancelar
 hub-projects-not-saved = No se pudo guardar la lista de proyectos: { $error }
 hub-close-all-sessions = Cerrar todas las sesiones
@@ -289,6 +292,9 @@ chat-provider-error = Error del proveedor
 chat-response-interrupted = Respuesta interrumpida.
 chat-hide-output = Ocultar la salida
 chat-show-output = Mostrar la salida
+chat-hide-details = Ocultar detalles
+chat-show-details = Mostrar detalles
+chat-show-in-full = Mostrar completo
 chat-hide-summary = Ocultar el resumen
 chat-show-summary = Mostrar el resumen
 chat-hide-thought = Ocultar el razonamiento
@@ -435,6 +441,9 @@ log-cut-and-gone = pi recortó esta salida y su archivo de registro completo ya 
 log-no-output-yet = Todavía no hay salida…
 log-no-output = Sin salida.
 log-copy-the-log = Copiar el registro
+log-call = Llamada
+log-output = Salida
+log-copy-the-call = Copiar la llamada
 log-open-in-editor = Abrir en el editor
 log-close = Cerrar
 
@@ -651,14 +660,6 @@ settings-scrollbar-about = Sistema sigue a tu dispositivo: en macOS, el ajuste �
 settings-scrollbar-system = Sistema
 settings-scrollbar-always = Siempre
 settings-scrollbar-never = Nunca
-settings-mention-color = Menciones de archivos
-settings-mention-color-about = Color de resaltado para referencias de archivos con @ en los mensajes. Cualquier color hexadecimal puede configurarse en settings.json.
-settings-mention-color-accent = Acento
-settings-mention-color-blue = Azul
-settings-mention-color-green = Verde
-settings-mention-color-amber = Ámbar
-settings-mention-color-purple = Púrpura
-settings-mention-color-red = Rojo
 settings-file-tabs = Pestañas de archivos
 settings-file-tabs-about = Dónde se abren los archivos del panel Archivos.
 settings-file-tabs-tabs = Pestañas
@@ -893,6 +894,70 @@ setups-extras = Variables: { $variables }, argumentos: { $arguments }
 # Above the list of model providers: whose accounts they are.
 setups-providers-of = Cuentas de
 
+## Setups on other machines
+
+# Section on the Settings page: machines that run pi for the app, reached with ssh.
+remote-title = Otros equipos
+remote-about = pi se ejecuta en otro equipo y la aplicación se conecta a él por ssh. Si cierras la aplicación o pierdes la conexión, pi sigue trabajando allí. El acceso por ssh debe funcionar sin contraseña. En la primera conexión la aplicación pone un pequeño programa auxiliar en ~/.pi-gpui de ese equipo; para quitarlo, borra la carpeta.
+remote-new = Añadir equipo
+
+# What comes after "ssh": a name from ~/.ssh/config or user@address.
+remote-field-host = Dirección para ssh
+remote-field-pi-placeholder = el pi encontrado en ese equipo
+remote-connected = Conectado a { $host }
+remote-connecting = Conectando con { $host }…
+remote-installing = Preparando { $host }…
+remote-retry = Conectar de nuevo
+remote-reload = Recargar pi y las sesiones abiertas en este equipo
+remote-goes-on = pi sigue trabajando en { $host }. Lo indica el punto verde de la barra lateral; ahí también puedes detenerlo.
+remote-add-project = Añadir proyecto
+remote-no-projects = Aún no hay proyectos
+remote-folder-placeholder = Carpeta en ese equipo
+# The dialog that chooses a folder there. $name is the name of the setup.
+remote-folder-title = Añadir un proyecto en { $name }
+# In place of the version in the sidebar; very little room.
+remote-no-pi = sin pi
+remote-not-a-folder = Eso no es una carpeta.
+remote-offline-title = Sin conexión con { $host }
+remote-chip-offline = { $host }: sin conexión
+remote-try-in-a-terminal = Pruébalo en un terminal
+remote-setups-not-a-list = "remote_setups" debe ser una lista de configuraciones.
+remote-setups-no-host = La configuración { $number } de "remote_setups" no tiene un "host" que ssh pueda usar, así que se omite.
+remote-upload-failed = No se pudo copiar { $file } a { $host }: { $error }
+remote-upload-folder = { $file } es una carpeta. A una sesión en otro equipo solo se le pueden adjuntar archivos.
+remote-upload-too-big = { $file } es demasiado grande. Se pueden copiar a otro equipo archivos de hasta 100 MB.
+
+# Above the message field while the connection is lost.
+remote-chat-offline = Sin conexión. pi sigue trabajando en { $host }; conectando de nuevo…
+remote-chat-sending = Enviando
+
+# $reason is a sentence from below or ssh's own words.
+machine-not-connected = Sin conexión con { $host }: { $reason }
+machine-no-answer = { $host } no responde.
+machine-lost = Se perdió la conexión con { $host }.
+machine-no-login = { $host } rechazó el acceso. ssh debe funcionar con una clave, sin contraseña.
+machine-unknown-host-key = ssh aún no conoce la clave de { $host }. Conéctate una vez por ssh en un terminal y confírmala.
+machine-no-ssh = No se pudo iniciar ssh: { $error }
+machine-other-version = En { $host } sigue trabajando el programa auxiliar de otra versión. Actualiza la aplicación en ambos equipos.
+machine-unknown-system = { $host } usa { $system }. La aplicación solo puede ejecutar pi allí en macOS y Linux (x86_64 y arm64).
+machine-program-missing = A esta versión de la aplicación le falta el programa auxiliar para { $target }.
+machine-install-failed = No se pudo iniciar el programa auxiliar en { $host }.
+machine-pi-gone = pi se detuvo mientras no había conexión, por ejemplo porque se reinició el equipo. La sesión está guardada; recárgala para continuar.
+
+# After "pi stopped": why.
+machine-pi-taken = Esta sesión se abrió en otra ventana o en otro equipo.
+machine-wrong-project = Este proyecto está en un equipo que ya no aparece en ninguna configuración.
+pi-not-found-there = No se encontró pi en { $host }. Instálalo allí o indica su ruta en los ajustes.
+
+# Workbench additions
+settings-mention-color = Menciones de archivos
+settings-mention-color-about = Color de resaltado para referencias de archivos con @ en los mensajes. Cualquier color hexadecimal puede configurarse en settings.json.
+settings-mention-color-accent = Acento
+settings-mention-color-blue = Azul
+settings-mention-color-green = Verde
+settings-mention-color-amber = Ámbar
+settings-mention-color-purple = Púrpura
+settings-mention-color-red = Rojo
 chat-attach-files = Adjuntar archivos o carpetas
 chat-attach-prompt = Adjuntar
 chat-bash-already-running = Ya hay un comando de shell en ejecución. Pulsa Esc para detenerlo primero.
@@ -920,7 +985,6 @@ settings-behavior = Comportamiento
 settings-notify-on-complete = Notificaciones al finalizar
 settings-notify-on-complete-about = Enviar una notificación de escritorio cuando termine una ejecución o necesite tu entrada mientras la ventana no esté activa.
 titlebar-session-actions = Acciones de la sesión
-
 changes-ask-review = Pedir al agente que revise este archivo
 changes-ask-review-all = Pedir al agente que revise todos los cambios
 changes-branch = Rama actual: { $branch }
@@ -975,7 +1039,6 @@ resources-skills-empty = No se encontraron habilidades ni plantillas.
 resources-skills-title = Habilidades y plantillas de prompts
 resources-title = Extensiones, habilidades, MCP y modelos
 titlebar-command-palette = Paleta de comandos
-
 chat-mode-ask = Preguntar
 chat-mode-ask-tooltip = Modo de aprobación: confirmar ediciones y comandos antes de ejecutarlos. Haz clic para cambiar (Auto / Preguntar / Plan).
 chat-mode-auto = Auto
@@ -1025,7 +1088,6 @@ worktree-remove = Eliminar worktree
 worktree-removed = Se eliminó el worktree { $branch }.
 worktree-stop-before-remove = Detén las sesiones activas en este worktree antes de eliminarlo.
 worktree-view-changes = Abrir panel de cambios
-
 status-usage-unlimited = Ilimitado
 status-usage-local = Local
 status-usage-unlimited-local = Ilimitado (local)

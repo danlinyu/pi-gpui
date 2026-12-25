@@ -74,6 +74,7 @@ Plugins can draw live views inside tool calls, in any language. [This one](examp
 - Copy a whole chat message: hover it and click the copy button at its top right, next to the time. Your messages are copied as text without attachments; pi's answers are copied as Markdown.
 - A tool call that points to other pi sessions (a subagent's, for example) gets a button that opens them, if their project is in the sidebar; see [session links](docs/PLUGINS.md#session-links).
 - Extension questions (`select`, `confirm`, `input`, `editor`) are asked inline in the transcript: pick with a click, digits or arrows, or type your own answer.
+- pi on a server or another computer over ssh, as a project like any other. It goes on working when you close the laptop (beta). See [docs/REMOTE.md](docs/REMOTE.md).
 - Plugins in any language: buttons, keybindings and status, tools for pi, and live views inside tool calls. [It runs DOOM](examples/plugins/doom). See [docs/PLUGINS.md](docs/PLUGINS.md).
 - Per-session model and thinking level, without touching pi's defaults.
 - pi setups: each project can run on a pi of its own, with its own agent folder (accounts, settings, extensions), for example one per Claude subscription. See [pi setups](#pi-setups).
@@ -96,9 +97,9 @@ Plugins can draw live views inside tool calls, in any language. [This one](examp
 | `⌘N` | New session |
 | `⌘,` | Settings |
 | `⌘O` | Add project |
-| `⌘1` … `⌘9` | Switch to the n-th open session tab (hold `⌘` to see numbers) |
+| `⌘1` … `⌘9` | Switch to the n-th tab: a session, a file, the search or Settings (hold `⌘` to see numbers). Drag tabs to reorder them |
 | hold `⌘` | Every project shows its `+` (new session), and a session row deletes in one click; on Windows and Linux hold `Ctrl` |
-| `⌘⇧R` | Reload the open sessions of the project in view (fresh pi: picks up updated pi, extensions, skills and settings). File → Reload All Sessions reloads every project |
+| `⌘⇧R` | Reload the open sessions of the project in view (fresh pi: picks up updated pi, extensions, skills and settings). `⌥⌘R` does it for every project, also those on other machines |
 | `⌘+` / `⌘−` / `⌘0` | Bigger, smaller, or default text in the chat (messages and code together); saved in `settings.json`. The size of the rest of the interface is "Interface size" in Settings |
 | `⌘B` / `⌘R` | Show or hide the left / right panel |
 | `⌘⇧T` | Session tree |
@@ -162,7 +163,7 @@ Every open session still runs its own pi. Setups are listed under **Settings →
 
 The agent folder is passed to pi as `PI_CODING_AGENT_DIR`, so `pi --agent-dir ~/.pi/work` in a terminal sees the same accounts and sessions. A project keeps its old sessions in the list when it moves to another setup; new sessions are saved in the agent folder of its current setup.
 
-Reloading is per project: `⌘⇧R` and the button on the project row restart the open sessions of that project with a freshly checked pi of its setup. File → Reload All Sessions does it for every project.
+Reloading is per project: `⌘⇧R` and the button on the project row restart the open sessions of that project with a freshly checked pi of its setup. `⌥⌘R` (File → Reload All Sessions) does it for every project, here and on other machines.
 
 Two Claude subscriptions, for example: make a setup for each with its own agent folder, then log each one in, either in a terminal
 
@@ -287,7 +288,7 @@ shasum -a 256 --ignore-missing -c SHA256SUMS   # Linux: sha256sum
 
 A new key comes from `minisign -G -W -p new.pub -s new.key`. Installed apps know only the old one, so release a version that has both in `PUBLIC_KEYS` (`src/release_signature.rs`), signed with the old key, before the secret is replaced.
 
-Docs: [principles](docs/APP_PRINCIPLES.md), [GPUI practices](docs/GPUI_STYLE_GUIDE.md), [plugins](docs/PLUGINS.md).
+Docs: [principles](docs/APP_PRINCIPLES.md), [GPUI practices](docs/GPUI_STYLE_GUIDE.md), [plugins](docs/PLUGINS.md), [other machines](docs/REMOTE.md).
 
 The app bundles [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (SIL Open Font License 1.1, `assets/fonts/OFL.txt`).
 

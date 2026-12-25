@@ -2,7 +2,7 @@
 //! syntax highlighting in a virtualized list, or as Markdown or an image.
 //! SVG files also preview as an image, rendered from their source.
 
-use std::io::{Cursor, Read as _};
+use std::io::Cursor;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -19,6 +19,7 @@ use crate::chat::{CloseFind, FindInSession, FindNext, FindPrevious, Submit};
 use crate::diff::{ChangeBlock, ChangeKind, file_changes, head_log};
 use crate::hub::thousands;
 use crate::markdown;
+use crate::place;
 use crate::selectable::{SelectableText, SpanStyle, TextSelection, find_matches};
 use crate::text_input::{self, TextInput};
 use crate::ui::prelude::*;
@@ -217,11 +218,20 @@ struct FileStamp {
 
 impl FileStamp {
     fn read(path: &Path) -> Option<Self> {
-        let metadata = std::fs::metadata(path).ok()?;
-        Some(Self {
-            modified: metadata.modified().ok(),
-            length: metadata.len(),
-        })
+        Self::check(path).ok().flatten()
+    }
+
+    /// `None` for a file that is gone; an error when nobody can tell, because
+    /// there is no connection to its machine.
+    fn check(path: &Path) -> Result<Option<Self>, std::io::Error> {
+        match place::metadata(path) {
+            Ok(metadata) => Ok(Some(Self {
+                modified: metadata.modified,
+                length: metadata.len,
+            })),
+            Err(error) if place::is_offline(&error) => Err(error),
+            Err(_) => Ok(None),
+        }
     }
 }
 
@@ -584,10 +594,10 @@ impl FileView {
                     let path = path.clone();
                     async move {
                         let moved = head.and_then(|(log, stamp)| {
-                            let now = FileStamp::read(&log);
+                            let now = FileStamp::check(&log).ok()?;
                             (now != stamp).then_some((log, now))
                         });
-                        (FileStamp::read(&path), moved)
+                        (FileStamp::check(&path), moved)
                     }
                 });
                 let (stamp, head_moved) = check.await;
@@ -595,6 +605,10 @@ impl FileView {
                     if this.reading {
                         return;
                     }
+                    // Without a connection the text on screen stays.
+                    let Ok(stamp) = stamp else {
+                        return;
+                    };
                     if stamp != this.stamp {
                         this.request_read(false, cx);
                     } else if head_moved.is_some() {
@@ -1820,31 +1834,23 @@ fn read_with_stamp(path: &Path) -> (Option<FileStamp>, Preview) {
 /// What the viewer shows of a file read in the background.
 fn read_preview(path: &Path) -> Preview {
     // Opening a FIFO or a device could block the reading thread for good.
-    match std::fs::metadata(path) {
-        Ok(metadata) if !metadata.is_file() => {
+    let length = match place::metadata(path) {
+        Ok(metadata) if !metadata.is_file => {
             return Preview::Failed("not a regular file".to_string());
         }
-        Ok(_) => {}
+        Ok(metadata) => metadata.len,
         Err(error) => return Preview::Failed(error.to_string()),
-    }
+    };
     if crate::attachments::is_image(path) {
-        return read_image(path);
+        return read_image(path, length);
     }
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) => return Preview::Failed(error.to_string()),
-    };
-    let length = match file.metadata() {
-        Ok(metadata) => metadata.len(),
-        Err(error) => return Preview::Failed(error.to_string()),
-    };
     if length > MAX_TEXT_BYTES {
         return Preview::TooLarge { bytes: length };
     }
-    let mut bytes = Vec::with_capacity(length as usize);
-    if let Err(error) = file.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes) {
-        return Preview::Failed(error.to_string());
-    }
+    let bytes = match place::read(path, MAX_TEXT_BYTES + 1) {
+        Ok(bytes) => bytes,
+        Err(error) => return Preview::Failed(error.to_string()),
+    };
     if bytes.len() as u64 > MAX_TEXT_BYTES {
         return Preview::TooLarge {
             bytes: bytes.len() as u64,
@@ -1856,22 +1862,14 @@ fn read_preview(path: &Path) -> Preview {
     Preview::Text(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn read_image(path: &Path) -> Preview {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) => return Preview::Failed(error.to_string()),
-    };
-    let length = match file.metadata() {
-        Ok(metadata) => metadata.len(),
-        Err(error) => return Preview::Failed(error.to_string()),
-    };
+fn read_image(path: &Path, length: u64) -> Preview {
     if length > MAX_IMAGE_BYTES {
         return Preview::TooLarge { bytes: length };
     }
-    let mut bytes = Vec::with_capacity(length as usize);
-    if let Err(error) = file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes) {
-        return Preview::Failed(error.to_string());
-    }
+    let bytes = match place::read(path, MAX_IMAGE_BYTES + 1) {
+        Ok(bytes) => bytes,
+        Err(error) => return Preview::Failed(error.to_string()),
+    };
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Preview::TooLarge {
             bytes: bytes.len() as u64,
@@ -1925,6 +1923,11 @@ fn svg_size(source: &[u8]) -> Result<(f32, f32), String> {
 fn local_picture(base: &Path, source: &str) -> Option<PathBuf> {
     let source = source.trim();
     if source.is_empty() || has_url_scheme(source) {
+        return None;
+    }
+    // Pictures are drawn from local files; those of another machine show as
+    // links.
+    if crate::remote_path::is_remote(base) {
         return None;
     }
     // An absolute `source` replaces `base`.

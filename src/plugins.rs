@@ -25,7 +25,7 @@ mod settings;
 pub use form::{FormAnswer, FormQuestion, PromptForm};
 pub use settings::{PluginSetting, SettingKind};
 
-use crate::jsonl::{JsonlMessage, JsonlProcess};
+use crate::jsonl::{Ending, JsonlMessage, JsonlProcess};
 use crate::pi;
 use crate::sessions;
 use crate::ui::{Color, IconName};
@@ -1028,6 +1028,8 @@ impl PluginRegistry {
                     changed = true;
                     self.on_exited(plugin_id, status, stderr_tail, cx);
                 }
+                // Plugins always run on this computer.
+                JsonlMessage::Link(_) => {}
             }
         }
         if changed {
@@ -1115,7 +1117,7 @@ impl PluginRegistry {
     fn on_exited(
         &mut self,
         plugin_id: &SharedString,
-        status: Option<std::process::ExitStatus>,
+        status: Option<Ending>,
         stderr_tail: String,
         cx: &mut Context<Self>,
     ) {
@@ -1143,7 +1145,7 @@ impl PluginRegistry {
         plugin.state = PluginState::Stopped;
         let name = plugin.name.clone();
         eprintln!("pi-gpui: plugin {plugin_id} exited ({status:?})");
-        if status.is_some_and(|status| !status.success()) {
+        if status.is_some_and(|status| status.code != Some(0)) {
             let details = stderr_tail.lines().last().unwrap_or_default().to_string();
             self.notify(t!("plugin-stopped", name = name, details = details), cx);
         }

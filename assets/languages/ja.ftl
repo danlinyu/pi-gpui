@@ -89,6 +89,9 @@ hub-new-session = 新規セッション
 hub-close-question = 「{ $title }」を閉じますか？
 hub-close-about = pi はまだこのセッションで作業中です。閉じると実行が止まります。セッション自体は保持されます。
 hub-close = 閉じる
+hub-stop-pi = pi を停止
+hub-stop-question = 「{ $title }」の pi を停止しますか？
+hub-stop = 停止
 hub-cancel = キャンセル
 hub-projects-not-saved = プロジェクト一覧を保存できませんでした: { $error }
 hub-close-all-sessions = すべてのセッションを閉じる
@@ -287,6 +290,9 @@ chat-provider-error = プロバイダーエラー
 chat-response-interrupted = 応答が中断されました。
 chat-hide-output = 出力を隠す
 chat-show-output = 出力を表示
+chat-hide-details = 詳細を隠す
+chat-show-details = 詳細を表示
+chat-show-in-full = 全体を表示
 chat-hide-summary = 要約を隠す
 chat-show-summary = 要約を表示
 chat-hide-thought = 思考を隠す
@@ -427,6 +433,9 @@ log-cut-and-gone = pi がこの出力を切り詰め、全体ログファイル�
 log-no-output-yet = まだ出力はありません…
 log-no-output = 出力はありません。
 log-copy-the-log = ログをコピー
+log-call = 呼び出し
+log-output = 出力
+log-copy-the-call = 呼び出しをコピー
 log-open-in-editor = エディターで開く
 log-close = 閉じる
 
@@ -634,14 +643,6 @@ settings-scrollbar-about = システムは端末に従います: macOS では「
 settings-scrollbar-system = システム
 settings-scrollbar-always = 常に表示
 settings-scrollbar-never = 表示しない
-settings-mention-color = ファイルメンション
-settings-mention-color-about = メッセージ内の @ ファイル参照のハイライト色。settings.json で任意の16進カラーも指定できます。
-settings-mention-color-accent = アクセント
-settings-mention-color-blue = ブルー
-settings-mention-color-green = グリーン
-settings-mention-color-amber = アンバー
-settings-mention-color-purple = パープル
-settings-mention-color-red = レッド
 settings-file-tabs = ファイルタブ
 settings-file-tabs-about = ファイルパネルから開いたファイルを表示する場所です。
 settings-file-tabs-tabs = タブ
@@ -873,6 +874,70 @@ setups-extras = 変数: { $variables }、引数: { $arguments }
 # モデルプロバイダーの一覧の上: 誰のアカウントか。
 setups-providers-of = アカウントの持ち主:
 
+## Setups on other machines
+
+# Section on the Settings page: machines that run pi for the app, reached with ssh.
+remote-title = ほかのマシン
+remote-about = pi は別のマシンで動き、アプリは ssh で接続します。アプリを閉じたり接続が切れたりしても、pi はそこで作業を続けます。ssh はパスワードなしでログインできる必要があります。初回接続時に、アプリはそのマシンの ~/.pi-gpui に小さな補助プログラムを置きます。削除するにはこのフォルダーを消してください。
+remote-new = マシンを追加
+
+# What comes after "ssh": a name from ~/.ssh/config or user@address.
+remote-field-host = ssh のアドレス
+remote-field-pi-placeholder = そのマシンで見つかった pi
+remote-connected = { $host } に接続済み
+remote-connecting = { $host } に接続中…
+remote-installing = { $host } を準備中…
+remote-retry = 再接続
+remote-reload = このマシンの pi と開いているセッションを再読み込み
+remote-goes-on = pi は { $host } で作業を続けます。サイドバーの緑の点が目印で、そこから停止もできます。
+remote-add-project = プロジェクトを追加
+remote-no-projects = プロジェクトはまだありません
+remote-folder-placeholder = そのマシンのフォルダー
+# The dialog that chooses a folder there. $name is the name of the setup.
+remote-folder-title = { $name } にプロジェクトを追加
+# In place of the version in the sidebar; very little room.
+remote-no-pi = pi なし
+remote-not-a-folder = フォルダーではありません。
+remote-offline-title = { $host } に接続していません
+remote-chip-offline = { $host }: 未接続
+remote-try-in-a-terminal = ターミナルで試す
+remote-setups-not-a-list = "remote_setups" はセットアップのリストにしてください。
+remote-setups-no-host = "remote_setups" の { $number } 番目のセットアップには ssh で使える "host" がないため、無視しました。
+remote-upload-failed = { $file } を { $host } にコピーできませんでした: { $error }
+remote-upload-folder = { $file } はフォルダーです。別のマシンのセッションに添付できるのはファイルだけです。
+remote-upload-too-big = { $file } は大きすぎます。別のマシンにコピーできるのは 100 MB までです。
+
+# Above the message field while the connection is lost.
+remote-chat-offline = 接続が切れました。pi は { $host } で作業を続けています。再接続中…
+remote-chat-sending = 送信中
+
+# $reason is a sentence from below or ssh's own words.
+machine-not-connected = { $host } に接続していません: { $reason }
+machine-no-answer = { $host } が応答しません。
+machine-lost = { $host } との接続が切れました。
+machine-no-login = { $host } にログインできませんでした。ssh は鍵を使い、パスワードなしで動く必要があります。
+machine-unknown-host-key = ssh はまだ { $host } の鍵を知りません。ターミナルで一度 ssh 接続して確認してください。
+machine-no-ssh = ssh を起動できませんでした: { $error }
+machine-other-version = { $host } では別バージョンのアプリの補助プログラムがまだ動いています。両方のコンピューターでアプリを更新してください。
+machine-unknown-system = { $host } は { $system } です。アプリが pi を動かせるのは macOS と Linux（x86_64 と arm64）だけです。
+machine-program-missing = このビルドには { $target } 用の補助プログラムが含まれていません。
+machine-install-failed = { $host } で補助プログラムを起動できませんでした。
+machine-pi-gone = 接続がない間に pi が終了しました。マシンの再起動などが考えられます。セッションは保存されています。続けるには再読み込みしてください。
+
+# After "pi stopped": why.
+machine-pi-taken = このセッションは別のウインドウまたは別のコンピューターで開かれました。
+machine-wrong-project = このプロジェクトのマシンは、どのセットアップにもありません。
+pi-not-found-there = { $host } に pi が見つかりません。そこにインストールするか、設定でパスを指定してください。
+
+# Workbench additions
+settings-mention-color = ファイルメンション
+settings-mention-color-about = メッセージ内の @ ファイル参照のハイライト色。settings.json で任意の16進カラーも指定できます。
+settings-mention-color-accent = アクセント
+settings-mention-color-blue = ブルー
+settings-mention-color-green = グリーン
+settings-mention-color-amber = アンバー
+settings-mention-color-purple = パープル
+settings-mention-color-red = レッド
 chat-attach-files = ファイルまたはフォルダを添付
 chat-attach-prompt = 添付
 chat-bash-already-running = シェルコマンドが実行中です。先に Esc で停止してください。
@@ -900,7 +965,6 @@ settings-behavior = 動作
 settings-notify-on-complete = 完了通知
 settings-notify-on-complete-about = ウィンドウが非アクティブなときに、応答完了や入力待ちをデスクトップ通知でお知らせします。
 titlebar-session-actions = セッション操作
-
 changes-ask-review = エージェントにファイルレビューを依頼
 changes-ask-review-all = エージェントに全変更のレビューを依頼
 changes-branch = 現在のブランチ: { $branch }
@@ -955,7 +1019,6 @@ resources-skills-empty = スキルやプロンプトテンプレートが見つ�
 resources-skills-title = スキルとプロンプトテンプレート
 resources-title = 拡張機能・スキル・MCP・モデル
 titlebar-command-palette = コマンドパレット
-
 chat-mode-ask = 確認
 chat-mode-ask-tooltip = 確認モード：編集やシェルコマンド実行前に確認します。クリックで切替（自動 / 確認 / プラン）。
 chat-mode-auto = 自動
@@ -1005,7 +1068,6 @@ worktree-remove = worktree を削除
 worktree-removed = worktree { $branch } を削除しました。
 worktree-stop-before-remove = 削除する前にこの worktree で実行中のセッションを停止してください。
 worktree-view-changes = 変更パネルを開く
-
 status-usage-unlimited = 無制限
 status-usage-local = ローカル
 status-usage-unlimited-local = 無制限（ローカル）

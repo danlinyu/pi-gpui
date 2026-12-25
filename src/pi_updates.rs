@@ -15,6 +15,8 @@ use serde_json::Value;
 use crate::pi::{self, Installation, Version};
 
 const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
+/// npm may download a lot.
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A little more than curl's own `--max-time`, whose message says more.
 const REGISTRY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -172,17 +174,14 @@ fn check_packages(installation: &Installation) -> Result<Vec<PackageUpdate>, Str
 /// Runs `pi update <args>` and returns its output. Blocking.
 pub fn run(installation: &Installation, args: &[&str]) -> Result<String, String> {
     let output = installation
-        .command()
-        .arg("update")
-        .args(args)
-        .output()
+        .run(&[&["update"], args].concat(), UPDATE_TIMEOUT)
         .map_err(|error| t!("pi-could-not-run-pi", error = error))?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    if output.status.success() {
+    if output.success {
         Ok(text)
     } else {
         Err(text
@@ -196,8 +195,22 @@ pub fn run(installation: &Installation, args: &[&str]) -> Result<String, String>
 
 /// `(source, install path)` pairs from `pi list`.
 fn installed_packages(installation: &Installation) -> Result<Vec<(String, PathBuf)>, String> {
-    pi::run_with_timeout(installation.command().arg("list"), LIST_TIMEOUT)
-        .map(|text| parse_list(&text))
+    let text = if installation.launch.host.is_some() {
+        let output = installation
+            .run(&["list"], LIST_TIMEOUT)
+            .map_err(|error| error.to_string())?;
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    } else {
+        pi::run_with_timeout(installation.command().arg("list"), LIST_TIMEOUT)?
+    };
+    // The folders are on the machine of this pi.
+    Ok(parse_list(&text)
+        .into_iter()
+        .map(|(source, path)| match &installation.launch.host {
+            Some(host) => (source, crate::remote_path::join(host, path)),
+            None => (source, path),
+        })
+        .collect())
 }
 
 fn parse_list(text: &str) -> Vec<(String, PathBuf)> {
@@ -235,7 +248,8 @@ fn npm_name(source: &str) -> Option<String> {
 
 fn package_version(path: &Path) -> Option<String> {
     let manifest: Value =
-        serde_json::from_slice(&std::fs::read(path.join("package.json")).ok()?).ok()?;
+        serde_json::from_str(&crate::place::read_to_string(&path.join("package.json")).ok()?)
+            .ok()?;
     manifest["version"].as_str().map(str::to_string)
 }
 

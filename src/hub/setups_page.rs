@@ -65,6 +65,10 @@ impl HubView {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        // It offers the setups of this computer.
+        if crate::remote_path::is_remote(&project) {
+            return;
+        }
         self.project_menu = Some(ProjectMenu { project, position });
         cx.notify();
     }
@@ -357,7 +361,7 @@ impl HubView {
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.push(
             div()
-                .pb(px(10.))
+                .py(px(12.))
                 .child(
                     Label::new(t!("setups-about"))
                         .size(LabelSize::Small)
@@ -490,7 +494,7 @@ impl HubView {
         }
         rows.push(
             h_flex()
-                .pt(px(12.))
+                .py(px(12.))
                 .child(
                     Button::new("new-setup", t!("setups-new"))
                         .icon(IconName::Plus)
@@ -527,7 +531,7 @@ impl HubView {
     /// more than the default one.
     pub(super) fn render_providers_setup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = cx.theme().colors.clone();
-        let setups = Settings::get(cx).pi_setups.clone();
+        let setups: Vec<PiSetup> = Settings::get(cx).all_setups().cloned().collect();
         if setups.is_empty() {
             return None;
         }
@@ -535,7 +539,7 @@ impl HubView {
         keys.extend(setups.iter().map(|setup| Some(setup.name.clone())));
         Some(
             h_flex()
-                .pb(px(10.))
+                .pt(px(12.))
                 .gap(px(10.))
                 .child(
                     Label::new(t!("setups-providers-of"))

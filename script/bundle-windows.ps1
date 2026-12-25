@@ -25,6 +25,8 @@ Copy-Item (Join-Path $release 'pi-gpui.exe') (Join-Path $app 'bin\pi-gpui.exe')
 if (Test-Path plugins) {
     Copy-Item plugins (Join-Path $app 'share\pi-gpui\plugins') -Recurse
 }
+& bash script/copy-host-programs.sh (Join-Path $app 'share\pi-gpui\host').Replace('\', '/')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item LICENSE (Join-Path $app 'share\pi-gpui\LICENSE')
 # The bundled JetBrains Mono font is distributed under this license.
 Copy-Item assets\fonts\OFL.txt (Join-Path $app 'share\pi-gpui\JetBrainsMono-OFL.txt')

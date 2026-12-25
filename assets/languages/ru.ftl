@@ -87,6 +87,9 @@ hub-new-session = Новая сессия
 hub-close-question = Закрыть «{ $title }»?
 hub-close-about = pi ещё работает в этой сессии. Если закрыть её, работа остановится. Сама сессия сохранится.
 hub-close = Закрыть
+hub-stop-pi = Остановить pi
+hub-stop-question = Остановить pi в «{ $title }»?
+hub-stop = Остановить
 hub-cancel = Отмена
 hub-projects-not-saved = Не удалось сохранить список проектов: { $error }
 hub-close-all-sessions = Закрыть все сессии
@@ -291,6 +294,9 @@ chat-provider-error = Ошибка провайдера
 chat-response-interrupted = Ответ прерван.
 chat-hide-output = Скрыть вывод
 chat-show-output = Показать вывод
+chat-hide-details = Скрыть подробности
+chat-show-details = Показать подробности
+chat-show-in-full = Показать полностью
 chat-hide-summary = Скрыть сводку
 chat-show-summary = Показать сводку
 chat-hide-thought = Скрыть размышление
@@ -442,6 +448,9 @@ log-cut-and-gone = pi обрезал этот вывод, а файла с по�
 log-no-output-yet = Вывода пока нет…
 log-no-output = Вывода нет.
 log-copy-the-log = Скопировать лог
+log-call = Вызов
+log-output = Вывод
+log-copy-the-call = Копировать вызов
 log-open-in-editor = Открыть в редакторе
 log-close = Закрыть
 
@@ -664,14 +673,6 @@ settings-scrollbar-about = «Как в системе» следует устр�
 settings-scrollbar-system = Как в системе
 settings-scrollbar-always = Всегда
 settings-scrollbar-never = Никогда
-settings-mention-color = Упоминания файлов
-settings-mention-color-about = Цвет подсветки ссылок на файлы через @ в сообщениях. Любой hex-цвет можно задать в settings.json.
-settings-mention-color-accent = Акцент
-settings-mention-color-blue = Синий
-settings-mention-color-green = Зелёный
-settings-mention-color-amber = Янтарный
-settings-mention-color-purple = Фиолетовый
-settings-mention-color-red = Красный
 settings-file-tabs = Вкладки файлов
 settings-file-tabs-about = Где открываются файлы из панели файлов.
 settings-file-tabs-tabs = Вкладки
@@ -908,6 +909,70 @@ setups-extras = Переменных: { $variables }, аргументов: { $a
 # Above the list of model providers: whose accounts they are.
 setups-providers-of = Аккаунты сетапа
 
+## Setups on other machines
+
+# Section on the Settings page: machines that run pi for the app, reached with ssh.
+remote-title = Другие машины
+remote-about = pi работает на другой машине, а приложение подключается к ней по ssh. Если закрыть приложение или потерять связь, pi продолжит там работать. Вход по ssh должен работать без пароля. При первом подключении приложение кладёт небольшую вспомогательную программу в ~/.pi-gpui на той машине; чтобы убрать её, удалите папку.
+remote-new = Добавить машину
+
+# What comes after "ssh": a name from ~/.ssh/config or user@address.
+remote-field-host = Адрес для ssh
+remote-field-pi-placeholder = pi, найденный на той машине
+remote-connected = Подключено к { $host }
+remote-connecting = Подключение к { $host }…
+remote-installing = Настройка { $host }…
+remote-retry = Подключиться снова
+remote-reload = Перезагрузить pi и открытые сессии на этой машине
+remote-goes-on = pi продолжает работать на { $host }. Его показывает зелёная точка в боковой панели, там же его можно остановить.
+remote-add-project = Добавить проект
+remote-no-projects = Проектов пока нет
+remote-folder-placeholder = Папка на той машине
+# The dialog that chooses a folder there. $name is the name of the setup.
+remote-folder-title = Добавить проект на { $name }
+# In place of the version in the sidebar; very little room.
+remote-no-pi = нет pi
+remote-not-a-folder = Это не папка.
+remote-offline-title = Нет связи с { $host }
+remote-chip-offline = { $host }: нет связи
+remote-try-in-a-terminal = Попробуйте в терминале
+remote-setups-not-a-list = "remote_setups" должен быть списком сетапов.
+remote-setups-no-host = У сетапа { $number } в "remote_setups" нет "host", подходящего для ssh, он пропущен.
+remote-upload-failed = Не удалось скопировать { $file } на { $host }: { $error }
+remote-upload-folder = { $file } это папка. К сессии на другой машине можно приложить только файлы.
+remote-upload-too-big = { $file } слишком большой. На другую машину можно скопировать файлы до 100 МБ.
+
+# Above the message field while the connection is lost.
+remote-chat-offline = Нет связи. pi продолжает работать на { $host }; подключаемся снова…
+remote-chat-sending = Отправка
+
+# $reason is a sentence from below or ssh's own words.
+machine-not-connected = Нет связи с { $host }: { $reason }
+machine-no-answer = { $host } не отвечает.
+machine-lost = Связь с { $host } потеряна.
+machine-no-login = { $host } не пустил. ssh должен работать по ключу, без пароля.
+machine-unknown-host-key = ssh ещё не знает ключ { $host }. Подключитесь один раз по ssh в терминале и подтвердите его.
+machine-no-ssh = Не удалось запустить ssh: { $error }
+machine-other-version = На { $host } ещё работает вспомогательная программа другой версии приложения. Обновите приложение на обоих компьютерах.
+machine-unknown-system = На { $host } работает { $system }. Приложение может запускать там pi только на macOS и Linux (x86_64 и arm64).
+machine-program-missing = В этой сборке приложения нет вспомогательной программы для { $target }.
+machine-install-failed = Не удалось запустить вспомогательную программу на { $host }.
+machine-pi-gone = pi остановился, пока не было связи, например из-за перезагрузки машины. Сессия сохранена; перезагрузите её, чтобы продолжить.
+
+# After "pi stopped": why.
+machine-pi-taken = Эта сессия открыта в другом окне или на другом компьютере.
+machine-wrong-project = Этот проект на машине, которой больше нет ни в одном сетапе.
+pi-not-found-there = На { $host } не найден pi. Установите его там или укажите путь в настройках.
+
+# Workbench additions
+settings-mention-color = Упоминания файлов
+settings-mention-color-about = Цвет подсветки ссылок на файлы через @ в сообщениях. Любой hex-цвет можно задать в settings.json.
+settings-mention-color-accent = Акцент
+settings-mention-color-blue = Синий
+settings-mention-color-green = Зелёный
+settings-mention-color-amber = Янтарный
+settings-mention-color-purple = Фиолетовый
+settings-mention-color-red = Красный
 chat-attach-files = Прикрепить файлы или папки
 chat-attach-prompt = Прикрепить
 chat-bash-already-running = Команда оболочки уже выполняется. Сначала нажмите Esc, чтобы остановить её.
@@ -935,7 +1000,6 @@ settings-behavior = Поведение
 settings-notify-on-complete = Уведомления о завершении
 settings-notify-on-complete-about = Отправлять системное уведомление при завершении ответа или запросе ввода, если окно не в фокусе.
 titlebar-session-actions = Действия с сессией
-
 changes-ask-review = Попросить агента проверить файл
 changes-ask-review-all = Попросить агента проверить все изменения
 changes-branch = Текущая ветка: { $branch }
@@ -990,7 +1054,6 @@ resources-skills-empty = Навыки и шаблоны запросов не н
 resources-skills-title = Навыки и шаблоны запросов
 resources-title = Расширения, навыки, MCP и модели
 titlebar-command-palette = Палитра команд
-
 chat-mode-ask = Спросить
 chat-mode-ask-tooltip = Режим подтверждения: запрашивать разрешение перед правками и командами. Нажмите для переключения (Авто / Спросить / План).
 chat-mode-auto = Авто
@@ -1040,7 +1103,6 @@ worktree-remove = Удалить worktree
 worktree-removed = Worktree { $branch } удалён.
 worktree-stop-before-remove = Остановите запущенные сессии в этом worktree перед удалением.
 worktree-view-changes = Открыть панель изменений
-
 status-usage-unlimited = Без лимита
 status-usage-local = Локальная
 status-usage-unlimited-local = Без лимита (локальная)

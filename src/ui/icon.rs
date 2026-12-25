@@ -76,6 +76,7 @@ icons! {
     Refresh => "refresh",
     Restore => "restore",
     Search => "search",
+    Server => "server",
     Settings => "settings",
     Sparkle => "sparkle",
     Stop => "stop",

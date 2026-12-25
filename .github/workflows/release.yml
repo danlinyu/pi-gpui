@@ -10,7 +10,29 @@ permissions:
   contents: write
 
 jobs:
+  # The program the app copies to servers, for every system it runs on there.
+  # A Mac can build all four, and each app build below carries them.
+  host-programs:
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: script/host-programs.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-programs
+          path: target/host-programs
+          retention-days: 1
+          if-no-files-found: error
+
   macos:
+    needs: host-programs
+    env:
+      REQUIRE_HOST_PROGRAMS: 1
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +50,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       # Writes THIRD_PARTY_LICENSES.txt into the build (script/third-party-licenses.sh).
       - name: Install cargo-about
@@ -61,6 +83,11 @@ jobs:
             exit 1
           fi
           echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-programs
+          path: target/host-programs
 
       - name: Build the app bundle
         run: script/bundle.sh
@@ -103,7 +130,9 @@ jobs:
   # them on Intel for every change, the release commit included. If this job
   # fails, the arm64 release is already out and the job can be run again.
   macos-intel:
-    needs: macos
+    needs: [host-programs, macos]
+    env:
+      REQUIRE_HOST_PROGRAMS: 1
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -147,6 +176,11 @@ jobs:
           fi
           echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-programs
+          path: target/host-programs
+
       - name: Build the app bundle
         run: script/bundle.sh
 
@@ -176,7 +210,9 @@ jobs:
   # The Linux builds join the release the macOS job created. If one of them
   # fails, the macOS release is already out and the job can be run again.
   linux:
-    needs: macos
+    needs: [host-programs, macos]
+    env:
+      REQUIRE_HOST_PROGRAMS: 1
     strategy:
       fail-fast: false
       matrix:
@@ -192,11 +228,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       # Writes THIRD_PARTY_LICENSES.txt into the build (script/third-party-licenses.sh).
       - name: Install cargo-about
         run: cargo install cargo-about --locked --features cli --version 0.9.3
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-programs
+          path: target/host-programs
 
       - name: Build the tarball
         run: script/bundle-linux.sh
@@ -209,7 +250,9 @@ jobs:
   # Added by the Windows port: joins the release the macOS job created, as
   # the Linux builds do. Windows builds are not code-signed yet.
   windows:
-    needs: macos
+    needs: [host-programs, macos]
+    env:
+      REQUIRE_HOST_PROGRAMS: 1
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -226,11 +269,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       # Writes THIRD_PARTY_LICENSES.txt into the build (script/third-party-licenses.sh).
       - name: Install cargo-about
         run: cargo install cargo-about --locked --features cli --version 0.9.3
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-programs
+          path: target/host-programs
 
       - name: Build the zip
         run: pwsh -File script/bundle-windows.ps1

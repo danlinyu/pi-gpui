@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use futures::SinkExt as _;
 use futures::channel::mpsc;
 use serde_json::Value;
+
+use crate::machine::RemoteProcess;
 
 /// Capacity of the stdout → UI queue. When the UI falls behind, the reader
 /// thread blocks, the pipe fills, and the child slows down instead of the app
@@ -27,15 +29,42 @@ pub enum JsonlMessage {
     /// A stdout line that was not valid JSON. Kept visible instead of dropped.
     Malformed(String),
     Exited {
-        status: Option<ExitStatus>,
+        status: Option<Ending>,
         stderr_tail: String,
     },
+    /// Only for a pi on another machine; pi itself goes on.
+    Link(LinkChange),
+}
+
+/// How a process ended, on this computer or another one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ending {
+    pub code: Option<i32>,
+    /// In the system's words.
+    pub text: String,
+}
+
+/// What happened to the connection to a pi on another machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkChange {
+    Lost(String),
+    /// Everything that happened in between follows.
+    Back,
+    /// Too much happened in between: read the session again.
+    Missed,
 }
 
 /// A child process that speaks line-delimited JSON on stdin/stdout. Dropping
 /// it closes stdin, which asks the child to shut down cleanly; a watchdog kills
 /// it if it does not exit in time.
-pub struct JsonlProcess {
+pub struct JsonlProcess(Process);
+
+enum Process {
+    Here(LocalProcess),
+    Elsewhere(RemoteProcess),
+}
+
+struct LocalProcess {
     commands: Option<std_mpsc::Sender<String>>,
     child: Arc<Mutex<Child>>,
 }
@@ -70,12 +99,34 @@ impl JsonlProcess {
         });
 
         Ok((
-            Self {
+            Self(Process::Here(LocalProcess {
                 commands: Some(commands),
                 child,
-            },
+            })),
             receiver,
         ))
+    }
+
+    /// A pi on another machine. Dropping it stops that pi, except when the
+    /// app quits.
+    pub fn elsewhere(process: RemoteProcess) -> Self {
+        Self(Process::Elsewhere(process))
+    }
+
+    /// Ends a short visit to a session. A pi here ends; one on another machine
+    /// that was already running goes on.
+    pub fn leave(self) {
+        if let Process::Elsewhere(process) = self.0 {
+            process.leave();
+        }
+    }
+
+    /// Closes the view of a pi on another machine, which goes on. A pi here
+    /// ends.
+    pub fn go_on(self) {
+        if let Process::Elsewhere(process) = self.0 {
+            process.go_on();
+        }
     }
 
     /// Queues one command. Writing happens on a dedicated thread, so a full
@@ -88,15 +139,19 @@ impl JsonlProcess {
                 .replace('\u{2028}', "\\u2028")
                 .replace('\u{2029}', "\\u2029");
         }
-        self.commands
-            .as_ref()
-            .ok_or_else(|| t!("pi-process-stopped"))?
-            .send(line)
-            .map_err(|_| t!("pi-process-no-input"))
+        match &self.0 {
+            Process::Here(process) => process
+                .commands
+                .as_ref()
+                .ok_or_else(|| t!("pi-process-stopped"))?
+                .send(line)
+                .map_err(|_| t!("pi-process-no-input")),
+            Process::Elsewhere(process) => process.send(line),
+        }
     }
 }
 
-impl Drop for JsonlProcess {
+impl Drop for LocalProcess {
     fn drop(&mut self) {
         self.commands.take();
         let child = self.child.clone();
@@ -183,7 +238,14 @@ fn read_records(
         }
     }
 
-    let status = child.lock().ok().and_then(|mut child| child.wait().ok());
+    let status = child
+        .lock()
+        .ok()
+        .and_then(|mut child| child.wait().ok())
+        .map(|status| Ending {
+            code: status.code(),
+            text: status.to_string(),
+        });
     // Give the stderr thread a moment to drain the final lines.
     thread::sleep(Duration::from_millis(100));
     let stderr_tail = stderr_tail

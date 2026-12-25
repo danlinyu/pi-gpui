@@ -1,6 +1,6 @@
-//! The log of one tool call in an overlay: live while the command runs,
-//! the complete output once it ends (from the file pi saves when it cuts
-//! long output).
+//! One tool call in an overlay: the whole command or its arguments, and the
+//! log, live while the command runs and complete once it ends (from the file
+//! pi saves when it cuts long output).
 
 use gpui::relative;
 
@@ -10,8 +10,19 @@ pub(super) const LOG_CONTEXT: &str = "ToolLog";
 /// The tail of a log file larger than this is shown.
 const MAX_FILE_BYTES: u64 = 16 << 20;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LogPart {
+    /// What the agent asked for.
+    Call,
+    /// What came back.
+    Output,
+}
+
 pub(super) struct LogViewer {
     pub row: usize,
+    part: LogPart,
+    /// The colors of each line of the call.
+    line_colors: Vec<Vec<(std::ops::Range<usize>, gpui::Hsla)>>,
     lines: Vec<SharedString>,
     /// The row text the lines were split from; `None` once they come from
     /// the log file.
@@ -40,23 +51,57 @@ impl LogViewer {
 }
 
 impl ChatView {
-    pub(super) fn open_log(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Row::Tool { status, log, .. }) = self.rows.get(row) else {
+    pub(super) fn open_log(
+        &mut self,
+        row: usize,
+        part: LogPart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Row::Tool {
+            status, log, call, ..
+        }) = self.rows.get(row)
+        else {
             return;
         };
-        let load_file = *status != ToolStatus::Running && log.file.is_some();
+        let load_file =
+            part == LogPart::Output && *status != ToolStatus::Running && log.file.is_some();
+        let (text, line_colors) = match part {
+            LogPart::Call => (
+                call.text.clone(),
+                crate::highlight::highlight_uncached(
+                    &call.text,
+                    call.language.as_deref(),
+                    &cx.theme().colors.syntax,
+                )
+                .map(|colors| colors_by_line(&call.text, &colors))
+                .unwrap_or_default(),
+            ),
+            LogPart::Output => (Arc::from(""), Vec::new()),
+        };
+        let lines: Vec<SharedString> = text
+            .lines()
+            .map(|line| SharedString::from(line.to_string()))
+            .collect();
+        // A log is read from its end, a call from its start.
+        let alignment = match part {
+            LogPart::Call => ListAlignment::Top,
+            LogPart::Output => ListAlignment::Bottom,
+        };
         let focus = cx.focus_handle();
         window.focus(&focus);
         self.log_viewer = Some(LogViewer {
             row,
-            lines: Vec::new(),
+            part,
+            line_colors,
+            list: ListState::new(lines.len(), alignment, px(400.)),
+            lines,
             source: None,
-            text: Arc::from(""),
+            text,
             is_diff: false,
             loading: false,
             cut_bytes: 0,
             error: None,
-            list: ListState::new(0, ListAlignment::Bottom, px(400.)),
             focus,
             _load: Task::ready(()),
         });
@@ -86,7 +131,8 @@ impl ChatView {
         let Some(Row::Tool { name, log, .. }) = self.rows.get(viewer.row) else {
             return;
         };
-        if viewer.loading
+        if viewer.part == LogPart::Call
+            || viewer.loading
             || (viewer.source.is_none() && !viewer.lines.is_empty())
             || viewer
                 .source
@@ -168,7 +214,7 @@ impl ChatView {
             && self
                 .log_viewer
                 .as_ref()
-                .is_some_and(|viewer| viewer.row == row)
+                .is_some_and(|viewer| viewer.row == row && viewer.part == LogPart::Output)
         {
             self.load_log_file(cx);
         }
@@ -177,6 +223,7 @@ impl ChatView {
         let Some(Row::Tool {
             name,
             detail,
+            call,
             status,
             log,
             ..
@@ -187,6 +234,36 @@ impl ChatView {
         let colors = cx.theme().colors.clone();
         let running = *status == ToolStatus::Running;
         let row = viewer.row;
+        let part = viewer.part;
+        let parts = (!call.text.is_empty()).then(|| {
+            h_flex().flex_none().gap(px(2.)).children(
+                [
+                    (LogPart::Call, t!("log-call")),
+                    (LogPart::Output, t!("log-output")),
+                ]
+                .map(|(other, label)| {
+                    let selected = other == part;
+                    div()
+                        .id(ElementId::Name(format!("log-part:{label}").into()))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .when(selected, |this| this.bg(colors.ghost_element_selected))
+                        .when(!selected, |this| {
+                            this.hover(|style| style.bg(colors.ghost_element_hover))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_log(row, other, window, cx)
+                        }))
+                        .child(Label::new(label).size(LabelSize::Small).color(if selected {
+                            Color::Default
+                        } else {
+                            Color::Muted
+                        }))
+                }),
+            )
+        });
 
         let mut facts = vec![match status {
             ToolStatus::Running => "running".to_string(),
@@ -203,7 +280,9 @@ impl ChatView {
         facts.push(t!("log-lines", count = viewer.lines.len()));
 
         // Where the text shown comes from, when it is not everything.
-        let note = if viewer.loading {
+        let note = if part == LogPart::Call {
+            None
+        } else if viewer.loading {
             Some(t!("log-loading"))
         } else if let Some(error) = &viewer.error {
             Some(t!("log-file-gone", error = error))
@@ -269,6 +348,10 @@ impl ChatView {
                                 },
                             )]
                         })
+                        .or_else(|| {
+                            let colors = this.log_viewer.as_ref()?.line_colors.get(index)?;
+                            Some(highlight_spans(colors))
+                        })
                         .unwrap_or_default();
                     div()
                         .px(px(14.))
@@ -299,7 +382,10 @@ impl ChatView {
         };
 
         let copy_text = viewer.text.clone();
-        let file = log.file.clone().filter(|_| viewer.source.is_none());
+        let file = log
+            .file
+            .clone()
+            .filter(|_| part == LogPart::Output && viewer.source.is_none());
         let editor_text = viewer.text.clone();
         Some(
             div()
@@ -364,6 +450,7 @@ impl ChatView {
                                             .truncate(),
                                     ),
                                 )
+                                .children(parts)
                                 .child(
                                     Label::new(facts.join(" · "))
                                         .size(LabelSize::XSmall)
@@ -373,7 +460,10 @@ impl ChatView {
                                     IconButton::new("log-copy", IconName::Copy)
                                         .size(ButtonSize::Compact)
                                         .icon_size(IconSize::XSmall)
-                                        .tooltip(Tooltip::text(t!("log-copy-the-log")))
+                                        .tooltip(Tooltip::text(match part {
+                                            LogPart::Call => t!("log-copy-the-call"),
+                                            LogPart::Output => t!("log-copy-the-log"),
+                                        }))
                                         .on_click(move |_, _, cx| {
                                             crate::platform::write_clipboard(
                                                 cx,
@@ -424,16 +514,12 @@ impl ChatView {
 
 /// The file, or its last `MAX_FILE_BYTES` and how many bytes came before.
 fn read_tail(path: &Path) -> Result<(String, u64), String> {
-    use std::io::{Read as _, Seek as _, SeekFrom};
-
-    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    let size = file.metadata().map_err(|error| error.to_string())?.len();
+    let size = crate::place::metadata(path)
+        .map_err(|error| error.to_string())?
+        .len;
     let skip = size.saturating_sub(MAX_FILE_BYTES);
-    file.seek(SeekFrom::Start(skip))
-        .map_err(|error| error.to_string())?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+    let bytes =
+        crate::place::read_from(path, skip, MAX_FILE_BYTES).map_err(|error| error.to_string())?;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     // Start at a whole line when the head was skipped.
     if skip > 0
@@ -446,7 +532,7 @@ fn read_tail(path: &Path) -> Result<(String, u64), String> {
 
 /// The log file itself, or the text in a temporary file.
 fn open_log_in_editor(file: Option<&Path>, text: &str) {
-    if let Some(file) = file {
+    if let Some(file) = file.filter(|file| !crate::remote_path::is_remote(file)) {
         crate::platform::open_in_editor(file);
         return;
     }
@@ -461,4 +547,40 @@ fn open_log_in_editor(file: Option<&Path>, text: &str) {
         Ok(()) => crate::platform::open_in_editor(&path),
         Err(error) => eprintln!("pi-gpui: could not write {}: {error}", path.display()),
     }
+}
+
+/// Splits the colors of a text into those of its lines, as `str::lines` cuts
+/// them.
+fn colors_by_line(
+    text: &str,
+    colors: &[(std::ops::Range<usize>, gpui::Hsla)],
+) -> Vec<Vec<(std::ops::Range<usize>, gpui::Hsla)>> {
+    let mut start = 0;
+    let mut next = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            let end = start + line.trim_end_matches(['\r', '\n']).len();
+            let mut of_line = Vec::new();
+            while let Some((range, color)) = colors.get(next).filter(|(range, _)| range.start < end)
+            {
+                let cut = range.start.max(start) - start..range.end.min(end) - start;
+                if !cut.is_empty() {
+                    of_line.push((cut, *color));
+                }
+                // A color that goes on is looked at again on the next line.
+                if range.end > end {
+                    break;
+                }
+                next += 1;
+            }
+            start += line.len();
+            while colors
+                .get(next)
+                .is_some_and(|(range, _)| range.end <= start)
+            {
+                next += 1;
+            }
+            of_line
+        })
+        .collect()
 }

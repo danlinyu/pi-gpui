@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use gpui::{
     AnyElement, Context, ElementId, Entity, EventEmitter, FontWeight, HighlightStyle, Hsla,
@@ -15,6 +14,8 @@ use gpui::{
 };
 
 use crate::chat::Submit;
+use crate::place;
+use crate::remote_path;
 use crate::sessions;
 use crate::settings::Settings;
 use crate::text_input::TextInput;
@@ -1088,7 +1089,7 @@ impl Render for DiffPanel {
 /// `Ok(None)` when the folder is not inside a git work tree.
 fn load_changes(workspace: &Path) -> Result<Option<Changes>, String> {
     let root = match git(workspace, &["rev-parse", "--show-toplevel"]) {
-        Ok(output) => PathBuf::from(output.trim_end_matches(['\n', '\r'])),
+        Ok(output) => remote_path::beside(workspace, output.trim_end_matches(['\n', '\r'])),
         Err(GitError::Failed(_)) => return Ok(None),
         Err(GitError::Spawn(error)) => return Err(error),
     };
@@ -1381,7 +1382,8 @@ fn parse_range(range: Option<&str>) -> Option<(u32, u32)> {
 pub fn head_log(file: &Path) -> Option<PathBuf> {
     let (directory, _) = location(file)?;
     let git_directory = file_git(&directory, &["rev-parse", "--absolute-git-dir"]).ok()?;
-    Some(Path::new(git_directory.trim_end_matches(['\n', '\r'])).join("logs/HEAD"))
+    let git_directory = git_directory.trim_end_matches(['\n', '\r']);
+    Some(remote_path::beside(file, git_directory).join("logs/HEAD"))
 }
 
 /// The changes since HEAD of a file with `line_count` lines, from top to
@@ -1432,7 +1434,7 @@ pub fn file_changes(file: &Path, line_count: u32) -> Vec<ChangeBlock> {
 /// The folder and name of a file behind any symlinks. Git runs in that folder,
 /// so a file outside the project is compared in its own repository.
 fn location(file: &Path) -> Option<(PathBuf, String)> {
-    let file = file.canonicalize().ok()?;
+    let file = place::canonical(file).ok()?;
     let name = file.file_name()?.to_str()?.to_string();
     Some((file.parent()?.to_path_buf(), name))
 }
@@ -1468,17 +1470,14 @@ impl GitError {
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> Result<String, GitError> {
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(directory)
-        .args(arguments)
-        .stdin(Stdio::null());
-    crate::platform::hide_console(&mut command);
-    let output = command
-        .output()
-        .map_err(|error| GitError::Spawn(t!("changes-could-not-run-git", error = error)))?;
-    if !output.status.success() {
+    let output = place::git(directory, arguments).map_err(|error| {
+        GitError::Spawn(if place::is_offline(&error) {
+            error.to_string()
+        } else {
+            t!("changes-could-not-run-git", error = error)
+        })
+    })?;
+    if !output.success {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(GitError::Failed(if stderr.is_empty() {
             t!("changes-git-exited-with", status = output.status)
@@ -1503,8 +1502,8 @@ fn untracked_file(root: &Path, path: &str) -> FileDiff {
     };
     let full_path = root.join(path);
     let too_big =
-        fs::metadata(&full_path).is_ok_and(|metadata| metadata.len() > MAX_UNTRACKED_BYTES);
-    match fs::read(&full_path) {
+        place::metadata(&full_path).is_ok_and(|metadata| metadata.len > MAX_UNTRACKED_BYTES);
+    match place::read(&full_path, MAX_UNTRACKED_BYTES) {
         Ok(bytes) if !too_big && !bytes.contains(&0) => {
             let text = String::from_utf8_lossy(&bytes);
             file.lines = text
@@ -1697,6 +1696,9 @@ fn push_line(side: &mut String, text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::process::Command;
+
     use super::*;
 
     #[test]

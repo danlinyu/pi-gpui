@@ -240,6 +240,17 @@ pub fn reveal_in_file_manager(path: &std::path::Path) {
 pub fn open_in_editor(path: &std::path::Path) {
     use std::process::Command;
 
+    // Zed opens files over ssh by itself; other editors get no path that
+    // means nothing on this computer.
+    if let Some((host, there)) = crate::remote_path::split(path) {
+        let mut link = format!("zed://ssh/{host}");
+        push_percent_encoded(&mut link, there.to_string_lossy().as_bytes(), b"/-._~");
+        if let Err(error) = open_link(&link) {
+            eprintln!("pi-gpui: could not open {link}: {error}");
+        }
+        return;
+    }
+
     let result = if cfg!(target_os = "macos") {
         let zed = std::path::Path::new("/Applications/Zed.app");
         let mut command = Command::new("open");
@@ -273,6 +284,23 @@ pub fn open_in_editor(path: &std::path::Path) {
     if let Err(error) = result {
         eprintln!("pi-gpui: could not open {}: {error}", path.display());
     }
+}
+
+/// Hands a link to the program registered for it.
+fn open_link(link: &str) -> std::io::Result<()> {
+    use std::process::Command;
+
+    let mut command = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(target_os = "windows") {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", ""]);
+        hide_console(&mut command);
+        command
+    } else {
+        Command::new("xdg-open")
+    };
+    command.arg(link).spawn().map(drop)
 }
 
 /// `file://` URI with the bytes that need it percent-encoded.
@@ -837,35 +865,7 @@ pub async fn pick_folders(prompt: String) -> Result<Option<Vec<std::path::PathBu
     Ok(done_rx.await.unwrap_or(None))
 }
 
-/// `path` with its symlinks resolved, written the way the rest of the system
-/// writes it. On Windows `canonicalize` answers in the verbatim form,
-/// `\\?\C:\Users\me`: pi names its session folders after the plain path,
-/// and `cmd.exe` cannot work in a verbatim one.
-pub fn canonical(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-    path.canonicalize()
-        .map(|path| without_verbatim_prefix(&path))
-}
-
-/// The path without Windows' verbatim prefix; any other path, and every path
-/// on other systems, comes back as it is. Also for paths saved by versions
-/// that kept the prefix.
-pub fn without_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
-    #[cfg(target_os = "windows")]
-    if let Some(plain) = path.to_str().and_then(strip_verbatim) {
-        return std::path::PathBuf::from(plain);
-    }
-    path.to_path_buf()
-}
-
-/// `\\?\C:\Users\me` → `C:\Users\me`, `\\?\UNC\server\share` → `\\server\share`.
-#[cfg(any(target_os = "windows", test))]
-fn strip_verbatim(text: &str) -> Option<String> {
-    let rest = text.strip_prefix(r"\\?\")?;
-    Some(match rest.strip_prefix(r"UNC\") {
-        Some(share) => format!(r"\\{share}"),
-        None => rest.to_string(),
-    })
-}
+pub use pi_gpui_host::sessions::{canonical, without_verbatim_prefix};
 
 /// Sends a best-effort desktop notification. Call from a background thread so
 /// spawning an OS notification helper never blocks the UI thread.
@@ -917,35 +917,10 @@ pub fn send_notification(title: &str, body: &str) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix, not(target_os = "macos")))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_verbatim_prefix_comes_off_a_windows_path() {
-        assert_eq!(
-            strip_verbatim(r"\\?\C:\Users\JC").as_deref(),
-            Some(r"C:\Users\JC")
-        );
-        assert_eq!(
-            strip_verbatim(r"\\?\UNC\server\share\project").as_deref(),
-            Some(r"\\server\share\project")
-        );
-        assert_eq!(strip_verbatim(r"C:\Users\JC"), None);
-        assert_eq!(strip_verbatim(r"\\server\share"), None);
-        assert_eq!(strip_verbatim("/Users/me"), None);
-    }
-
-    /// The folder pi keeps a project's sessions in is named after this path.
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn a_canonical_path_is_a_plain_one() {
-        let path = canonical(&std::env::temp_dir()).unwrap();
-        assert!(!path.to_string_lossy().starts_with(r"\\?\"), "{path:?}");
-        assert!(path.is_dir());
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn wl_copy_is_only_tried_on_wayland() {
         assert!(!should_use_wl_copy(None));
@@ -953,7 +928,6 @@ mod tests {
         assert!(should_use_wl_copy(Some(std::ffi::OsStr::new("wayland-0"))));
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn uri_list_keeps_local_file_paths_in_order() {
         let list = b"# a comment\r\n\r\nfile:///tmp/a%20b.txt\r\n\
@@ -968,7 +942,6 @@ mod tests {
         );
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn uri_list_keeps_non_utf8_file_names() {
         use std::ffi::OsString;
@@ -982,7 +955,6 @@ mod tests {
         );
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn uri_list_dedupes_a_large_list() {
         let mut list = String::new();
@@ -995,7 +967,6 @@ mod tests {
         assert_eq!(paths[9_999], std::path::PathBuf::from("/tmp/9999.txt"));
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn uri_list_skips_remote_malformed_and_non_file_lines() {
         let list = b"\

@@ -13,8 +13,8 @@ use gpui::{
 };
 
 use super::{
-    CloseSessionSearch, HubView, SearchSessions, ToggleSearchCase, ToggleSearchRegex,
-    ToggleSearchWord,
+    CloseSessionSearch, HubView, SearchSessions, ShownTab, Tab, ToggleSearchCase,
+    ToggleSearchRegex, ToggleSearchWord,
 };
 use crate::session_search::{self, Query, Results, Role};
 use crate::sessions;
@@ -74,6 +74,12 @@ impl SearchPage {
         }
     }
 
+    /// What is searched for, on the tab.
+    pub(super) fn tab_title(&self) -> Option<String> {
+        let text = self.query.text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
     /// `(session, line)` of every shown matching line, in order.
     fn hit_positions(&self) -> Vec<(usize, usize)> {
         self.results
@@ -112,6 +118,7 @@ impl HubView {
             });
         }
         self.settings_active = false;
+        self.search_tab = true;
         self.search_open = true;
         if let Some(page) = &self.search {
             let input = page.input.clone();
@@ -122,11 +129,16 @@ impl HubView {
     }
 
     pub(super) fn close_session_search(&mut self, cx: &mut Context<Self>) {
-        if self.search_open {
-            self.search_open = false;
-            self.focus_active_chat = true;
-            cx.notify();
+        self.search_tab = false;
+        self.tab_order.retain(|tab| *tab != Tab::Search);
+        // Closed from its tab while another one is on screen: the keyboard
+        // stays there.
+        if std::mem::take(&mut self.search_open) {
+            let file_behind = matches!(self.shown_tab(), ShownTab::File(_));
+            self.focus_active_file = file_behind;
+            self.focus_active_chat = !file_behind;
         }
+        cx.notify();
     }
 
     fn toggle_search_option(&mut self, option: fn(&mut SearchPage), cx: &mut Context<Self>) {
@@ -155,7 +167,7 @@ impl HubView {
         page.cancel.store(true, Ordering::Relaxed);
         page.selected = 0;
         page.scroll_to_selected = true;
-        let regex = match query.compile() {
+        let regex = match session_search::compile(&query) {
             Ok(Some(regex)) => regex,
             Ok(None) => {
                 page.results = None;
@@ -185,7 +197,7 @@ impl HubView {
             let results = cx
                 .background_spawn({
                     let cancel = cancel.clone();
-                    async move { session_search::search(&workspaces, &regex, &cancel) }
+                    async move { session_search::search(&workspaces, &query, &regex, &cancel) }
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -549,21 +561,11 @@ impl HubView {
             page.scroll_to_selected = false;
         }
 
-        let header = h_flex()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(ui_px(20., cx))
-                    .line_height(ui_px(28., cx))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t!("search-title")),
-            )
-            .child(
-                IconButton::new("close-search", IconName::Close)
-                    .tooltip(Tooltip::with_keys(t!("search-close-search"), "esc"))
-                    .on_click(cx.listener(|this, _, _, cx| this.close_session_search(cx))),
-            );
+        let header = div()
+            .text_size(ui_px(20., cx))
+            .line_height(ui_px(28., cx))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(t!("search-title"));
 
         Some(
             v_flex()

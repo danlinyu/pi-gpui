@@ -978,7 +978,12 @@ impl Element for SelectableText {
                 match target_at(event.position) {
                     Some(ClickTarget::Link(url)) => {
                         let base = selection.read(cx).link_base.clone();
-                        open_link(&url, base.as_deref(), cx);
+                        match file_elsewhere(&url, base.as_deref()) {
+                            Some(mention) => selection.update(cx, |_, cx| {
+                                cx.emit(SelectionEvent::OpenMention(mention));
+                            }),
+                            None => open_link(&url, base.as_deref(), cx),
+                        }
                     }
                     Some(ClickTarget::Mention(mention)) => selection.update(cx, |_, cx| {
                         cx.emit(SelectionEvent::OpenMention(mention));
@@ -1107,10 +1112,28 @@ pub fn open_link(link: &str, base: Option<&Path>, cx: &App) {
         }
         _ => {}
     }
+    if base.is_some_and(crate::remote_path::is_remote) {
+        return;
+    }
     match resolve_file_link(link, base) {
         Some(path) => cx.open_with_system(&path),
         None => eprintln!("pi-gpui: link target not found: {link}"),
     }
+}
+
+/// A link to a file in an answer of a pi on another machine, as a mention:
+/// it opens in the app like one. Never as a file of this computer.
+fn file_elsewhere(link: &str, base: Option<&Path>) -> Option<SharedString> {
+    if !base.is_some_and(crate::remote_path::is_remote) {
+        return None;
+    }
+    let link = link.trim();
+    let link = link.strip_prefix("file://").unwrap_or(link);
+    if link.contains("://") || link.starts_with("mailto:") {
+        return None;
+    }
+    let path = percent_decode(link.split('#').next().unwrap_or(link));
+    Some(format!("@\"{path}\"").into())
 }
 
 fn resolve_file_link(link: &str, base: Option<&Path>) -> Option<PathBuf> {

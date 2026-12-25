@@ -329,9 +329,15 @@ fn row_texts(row: &Row) -> Vec<&str> {
         Row::Tool {
             name,
             detail,
+            call,
             output,
             ..
-        } => vec![name.as_str(), detail.as_str(), output.as_str()],
+        } => vec![
+            name.as_str(),
+            detail.as_str(),
+            call.preview.as_ref(),
+            output.as_str(),
+        ],
         Row::Notice { text, .. } => vec![text.as_str()],
         Row::Summary { summary, .. } => vec![summary.as_str()],
         Row::Dialog(_) => Vec::new(),

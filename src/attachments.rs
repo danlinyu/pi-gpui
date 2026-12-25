@@ -123,6 +123,37 @@ pub fn save_clipboard_image(image: &gpui::Image) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Bigger files are better copied by hand than kept in a message.
+const MAX_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Copies an attachment to another machine and returns its path there, which
+/// is what the message for pi says. Blocking.
+pub fn upload(host: &str, path: &Path) -> Result<String, String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let failed = |error: String| {
+        t!(
+            "remote-upload-failed",
+            file = name,
+            host = host,
+            error = error
+        )
+    };
+    let metadata = std::fs::metadata(path).map_err(|error| failed(error.to_string()))?;
+    if metadata.is_dir() {
+        return Err(t!("remote-upload-folder", file = name));
+    }
+    if metadata.len() > MAX_UPLOAD_BYTES {
+        return Err(t!("remote-upload-too-big", file = name));
+    }
+    let contents = std::fs::read(path).map_err(|error| failed(error.to_string()))?;
+    crate::machine::get(host)
+        .upload(&name, &contents)
+        .map_err(|error| failed(error.to_string()))
+}
+
 /// Absolute paths of existing image files mentioned in `text`, in order.
 /// Paths may contain spaces, so every path start (`/`, and `C:\` or `C:/` on
 /// Windows) that begins a word is tried against every image extension after it.
@@ -209,6 +240,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uploads_show_their_name() {
+        assert_eq!(
+            display_text("look at /home/me/.pi-gpui/uploads/19a-1f-0/a b.png please"),
+            "look at a b.png please"
+        );
+        let other = "ls /home/me/.pi-gpui/uploads/ and /x/.pi-gpui/uploads/no id/a";
+        assert_eq!(display_text(other), other);
+    }
+
+    #[test]
     fn text_in_any_language_is_searched_for_paths() {
         // Every character here but the path is longer than one byte.
         assert!(image_paths_in("привет, посмотри 你好 🙂").is_empty());
@@ -278,6 +319,32 @@ mod tests {
     }
 }
 
+/// `/home/me/.pi-gpui/uploads/<id>/a.png` as its name: an attachment of a
+/// session on another machine.
+fn shorten_uploads(text: &str) -> String {
+    const MARKER: &str = "/.pi-gpui/uploads/";
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(position) = rest.find(MARKER) {
+        // Back to where the path starts.
+        let start = rest[..position]
+            .rfind(char::is_whitespace)
+            .map_or(0, |space| space + 1);
+        let after = &rest[position + MARKER.len()..];
+        let Some((id, _)) = after.split_once('/').filter(|(id, _)| {
+            !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        }) else {
+            shown.push_str(&rest[..position + MARKER.len()]);
+            rest = after;
+            continue;
+        };
+        shown.push_str(&rest[..start]);
+        rest = &after[id.len() + 1..];
+    }
+    shown.push_str(rest);
+    shown
+}
+
 /// An image shown in the transcript: a file on disk, or bytes that came
 /// inline with a message (base64 image blocks).
 #[derive(Clone)]
@@ -328,6 +395,8 @@ impl Picture {
 /// created in the temp folder become `[Image]` or `[file name]`, as they
 /// looked in the message field. The message itself keeps the real paths.
 pub fn display_text(text: &str) -> String {
+    let text = shorten_uploads(text);
+    let text = text.as_str();
     let temp = std::env::temp_dir();
     let temp = temp.to_string_lossy();
     let temp = temp.trim_end_matches('/');

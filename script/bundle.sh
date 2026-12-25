@@ -33,6 +33,7 @@ cp target/release/pi-gpui "$app/Contents/MacOS/pi-gpui"
 if [ -d plugins ]; then
     cp -R plugins "$app/Contents/Resources/plugins"
 fi
+script/copy-host-programs.sh "$app/Contents/Resources/host"
 sed -e "s/__VERSION__/$version/g" \
     -e "s/dev\.pi-gpui\.app/$identifier/g" \
     -e "s|<string>Pi GPUI</string>|<string>$name</string>|g" \
@@ -51,6 +52,10 @@ script/third-party-licenses.sh target/release/pi-gpui \
 # timestamp, as notarization requires. For the local build an ad-hoc
 # signature is enough to run it on this Mac.
 if [ -n "${SIGN_IDENTITY:-}" ]; then
+    # Every Mac program inside is signed on its own, also those that only run
+    # on a server.
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+        "$app"/Contents/Resources/host/*-apple-darwin
     codesign --force --options runtime --timestamp \
         --entitlements resources/entitlements.plist \
         --sign "$SIGN_IDENTITY" "$app"

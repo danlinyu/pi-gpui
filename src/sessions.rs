@@ -3,93 +3,99 @@
 //!
 //! All functions block on the filesystem; call them from a background task.
 
-use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "windows"))]
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-use serde_json::Value;
+use serde_json::{Value, json};
+
+pub use pi_gpui_host::sessions::{
+    SessionSummary, home_directory, message_text, one_line, same_directory, split_skill_blocks,
+    trim_line, typed_text,
+};
 
 use crate::pi::Launch;
+use crate::{machine, remote_path};
 
 /// pi-gui refreshes its leases every minute and treats them as stale after five.
 const LEASE_TTL: Duration = Duration::from_secs(5 * 60);
-const TITLE_MAX_CHARS: usize = 80;
 
-#[derive(Clone, Debug)]
-pub struct SessionSummary {
-    pub path: PathBuf,
-    pub title: String,
-    pub modified: SystemTime,
-}
-
-/// The most recently modified sessions whose header `cwd` is `workspace`.
-/// Sessions without a user message and without a name are skipped: pi creates
-/// them, but there is nothing to resume.
-pub fn list_sessions(workspace: &Path, limit: usize) -> Vec<SessionSummary> {
-    let mut seen = HashSet::new();
-    let mut candidates = Vec::new();
-    for directory in session_directories(workspace) {
-        let Ok(entries) = fs::read_dir(&directory) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path
-                .extension()
-                .is_none_or(|extension| extension != "jsonl")
-            {
-                continue;
-            }
-            let Ok(modified) = entry.metadata().and_then(|metadata| metadata.modified()) else {
-                continue;
-            };
-            if seen.insert(path.clone()) {
-                candidates.push((path, modified));
-            }
-        }
-    }
-    candidates.sort_by(|left, right| right.1.cmp(&left.1));
-
-    candidates
+/// The most recently modified sessions of `workspace`, from every setup.
+/// An error only for a project on a machine that cannot be reached.
+pub fn list_sessions(workspace: &Path, limit: usize) -> std::io::Result<Vec<SessionSummary>> {
+    let Some(host) = remote_path::host(workspace) else {
+        return Ok(pi_gpui_host::sessions::list(
+            workspace,
+            &launches(),
+            limit,
+            &crate::attachments::display_text,
+        ));
+    };
+    let mut request = request_there(host, &[workspace.to_path_buf()]);
+    request["limit"] = limit.into();
+    let answer = machine::get(host).request("sessions.list", request)?;
+    Ok(answer["workspaces"][0]["sessions"]
+        .as_array()
         .into_iter()
-        .filter_map(|(path, modified)| {
-            let title = read_title(&path, workspace)?;
+        .flatten()
+        .filter_map(|session| {
             Some(SessionSummary {
-                path,
-                title,
-                modified,
+                path: remote_path::join(host, session["path"].as_str()?),
+                title: session["title"].as_str()?.to_string(),
+                modified: crate::place::time(&session["modified"])?,
             })
         })
-        .take(limit)
-        .collect()
+        .collect())
 }
 
-/// Mirrors pi's lookup order: `PI_CODING_AGENT_SESSION_DIR`, the project and
-/// global `sessionDir` settings, then `<agent dir>/sessions`. Sessions are
-/// normally grouped in a per-workspace subdirectory; a custom directory may be
-/// flat, so both locations are scanned and filtered by the header `cwd`.
+/// The default way to run pi and every setup's.
 ///
 /// A project can have sessions from more than one setup (it was moved from
 /// one to another, or pi was used in a terminal with another profile), so the
-/// folders of every setup are returned, the default one first.
-pub fn session_directories(workspace: &Path) -> Vec<PathBuf> {
+/// folders of every setup are looked at, the default one first.
+pub fn launches() -> Vec<Launch> {
     let mut launches = vec![Launch::default()];
-    if let Ok(setups) = SETUP_LAUNCHES.read() {
-        launches.extend(setups.iter().cloned());
-    }
-    let mut directories = Vec::new();
-    for launch in &launches {
-        for directory in session_directories_of(workspace, launch) {
-            if !directories.contains(&directory) {
-                directories.push(directory);
-            }
-        }
-    }
-    directories
+    launches.extend(setup_launches(None));
+    launches
+}
+
+/// How the setups on one machine run pi.
+fn setup_launches(host: Option<&str>) -> Vec<Launch> {
+    SETUP_LAUNCHES.read().map_or_else(
+        |_| Vec::new(),
+        |setups| {
+            let there = setups
+                .iter()
+                .filter(|launch| launch.host.as_deref() == host);
+            there.cloned().collect()
+        },
+    )
+}
+
+/// The parameters of the host's session requests.
+pub fn request_there(host: &str, workspaces: &[PathBuf]) -> Value {
+    let launches: Vec<Value> = setup_launches(Some(host))
+        .iter()
+        .map(|launch| {
+            let variables: serde_json::Map<String, Value> = launch
+                .env
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone().into()))
+                .collect();
+            json!({ "agent_dir": launch.agent_dir, "env": variables })
+        })
+        .collect();
+    let workspaces: Vec<PathBuf> = workspaces
+        .iter()
+        .map(|workspace| remote_path::there(workspace))
+        .collect();
+    json!({ "workspaces": workspaces, "launches": launches })
+}
+
+pub fn session_directories(workspace: &Path) -> Vec<PathBuf> {
+    pi_gpui_host::sessions::directories(workspace, &launches())
 }
 
 /// How the setups of `settings.json` run pi: where else sessions can be.
@@ -102,100 +108,22 @@ pub fn set_setup_launches(launches: Vec<Launch>) {
     }
 }
 
-/// Where a pi started with `launch` keeps the sessions of `workspace`.
-pub fn session_directories_of(workspace: &Path, launch: &Launch) -> Vec<PathBuf> {
-    let agent_directory = launch.agent_directory();
-
-    let base = launch
-        .variable("PI_CODING_AGENT_SESSION_DIR")
-        .map(PathBuf::from)
-        .or_else(|| setting_session_dir(&workspace.join(".pi/settings.json")))
-        .or_else(|| {
-            agent_directory
-                .as_ref()
-                .and_then(|directory| setting_session_dir(&directory.join("settings.json")))
-        })
-        .or_else(|| agent_directory.map(|directory| directory.join("sessions")));
-
-    let Some(base) = base else {
-        return Vec::new();
-    };
-    let base = if base.is_relative() {
-        workspace.join(base)
-    } else {
-        base
-    };
-    vec![base.join(encode_workspace(workspace)), base]
-}
-
-fn setting_session_dir(settings_path: &Path) -> Option<PathBuf> {
-    let settings: Value = serde_json::from_slice(&fs::read(settings_path).ok()?).ok()?;
-    settings["sessionDir"].as_str().map(PathBuf::from)
-}
-
-/// `/Users/me/project` → `--Users-me-project--`, as documented in pi's session format.
-fn encode_workspace(workspace: &Path) -> String {
-    let path = workspace.to_string_lossy();
-    let trimmed = path.trim_start_matches(['/', '\\']);
-    format!("--{}--", trimmed.replace(['/', '\\', ':'], "-"))
-}
-
-/// Session name if one was set, otherwise the first user message. Only lines
-/// that can matter are parsed as JSON, so large sessions stay cheap to scan.
-fn read_title(path: &Path, workspace: &Path) -> Option<String> {
-    let mut reader = BufReader::new(File::open(path).ok()?);
-    let mut line = Vec::new();
-
-    reader.read_until(b'\n', &mut line).ok()?;
-    let header: Value = serde_json::from_slice(trim_line(&line)).ok()?;
-    if header["type"] != "session" || !same_directory(header["cwd"].as_str()?, workspace) {
-        return None;
-    }
-
-    let mut first_user_text: Option<String> = None;
-    let mut session_name: Option<String> = None;
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let text = trim_line(&line);
-        let is_session_info = contains(text, br#""type":"session_info""#);
-        let is_user_message = first_user_text.is_none() && contains(text, br#""role":"user""#);
-        if !is_session_info && !is_user_message {
-            continue;
-        }
-        let Ok(entry) = serde_json::from_slice::<Value>(text) else {
-            continue;
-        };
-        if entry["type"] == "session_info" {
-            // The latest entry wins; an absent name clears an earlier one.
-            session_name = entry["name"]
-                .as_str()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_string);
-        } else if entry["type"] == "message" && entry["message"]["role"] == "user" {
-            first_user_text = Some(message_text(&entry["message"]));
-        }
-    }
-
-    let title = session_name.or(first_user_text.map(|text| typed_text(&text)))?;
-    Some(one_line(
-        &crate::attachments::display_text(&title),
-        TITLE_MAX_CHARS,
-    ))
-}
-
 /// The sidebar title of a session file whose header `cwd` is `workspace`.
 pub fn session_title(path: &Path, workspace: &Path) -> Option<String> {
-    read_title(path, workspace)
+    if remote_path::is_remote(path) {
+        return None;
+    }
+    pi_gpui_host::sessions::read_title(path, workspace, &crate::attachments::display_text)
 }
 
 /// Who else holds `session` open, according to pi-gui's lease convention.
 /// pi itself does not prevent two writers, so this is the only signal we get.
 pub fn foreign_lease_holder(session: &Path) -> Option<String> {
+    // pi-gui runs on this computer; on a machine the host program sees to it
+    // that a session has one pi.
+    if remote_path::is_remote(session) {
+        return None;
+    }
     let lease_path = PathBuf::from(format!("{}.lease", session.display()));
     let age = fs::metadata(&lease_path)
         .and_then(|metadata| metadata.modified())
@@ -249,73 +177,6 @@ fn process_is_alive(pid: u64) -> bool {
     }
 }
 
-pub fn message_text(message: &Value) -> String {
-    if let Some(text) = message["content"].as_str() {
-        return text.to_string();
-    }
-    message["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|block| block["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// The skills a sent message loads and the text after them. pi keeps a
-/// message that used `/skill:name` with the skill's instructions in front,
-/// each in a `<skill name="…" location="…">…</skill>` block.
-pub fn split_skill_blocks(text: &str) -> (Vec<&str>, &str) {
-    let mut names = Vec::new();
-    let mut rest = text;
-    loop {
-        let Some(after) = rest.trim_start().strip_prefix("<skill name=\"") else {
-            break;
-        };
-        let (Some(name_end), Some(block_end)) = (after.find('"'), after.find("\n</skill>")) else {
-            break;
-        };
-        if name_end > block_end {
-            break;
-        }
-        names.push(&after[..name_end]);
-        rest = &after[block_end + "\n</skill>".len()..];
-    }
-    if names.is_empty() {
-        (names, text)
-    } else {
-        (names, rest.trim_start())
-    }
-}
-
-/// A sent message as it was typed: the skill instructions in front become
-/// `/skill:name` again, unless the text already names the skill.
-pub fn typed_text(text: &str) -> String {
-    let (skills, rest) = split_skill_blocks(text);
-    let mut typed = String::new();
-    for skill in skills {
-        let command = format!("/skill:{skill}");
-        if !rest.contains(&command) {
-            typed.push_str(&command);
-            typed.push(' ');
-        }
-    }
-    typed.push_str(rest);
-    typed.trim_end().to_string()
-}
-
-pub fn one_line(text: &str, limit: usize) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default();
-    match line.char_indices().nth(limit) {
-        Some((index, _)) => format!("{}…", &line[..index]),
-        None => line.to_string(),
-    }
-}
-
 /// "now", "5m", "3h", "2d".
 pub fn relative_age(modified: SystemTime) -> String {
     let seconds = modified.elapsed().map_or(0, |elapsed| elapsed.as_secs());
@@ -329,6 +190,16 @@ pub fn relative_age(modified: SystemTime) -> String {
 
 /// `/Users/me/project` → `~/project`.
 pub fn display_path(path: &Path) -> String {
+    if let Some((host, there)) = remote_path::split(path) {
+        let there = match machine::get(host).home() {
+            Some(home) => match there.strip_prefix(&home) {
+                Ok(relative) => format!("~/{}", relative.display()),
+                Err(_) => there.display().to_string(),
+            },
+            None => there.display().to_string(),
+        };
+        return format!("{host}:{there}");
+    }
     match home_directory() {
         Some(home) => match path.strip_prefix(&home) {
             Ok(relative_path) => format!("~/{}", relative_path.display()),
@@ -338,12 +209,12 @@ pub fn display_path(path: &Path) -> String {
     }
 }
 
-pub fn home_directory() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    let variable = "USERPROFILE";
-    #[cfg(not(target_os = "windows"))]
-    let variable = "HOME";
-    std::env::var_os(variable).map(PathBuf::from)
+/// The home folder of the machine `path` is on, as a path of the app.
+pub fn home_of(path: &Path) -> Option<PathBuf> {
+    match remote_path::host(path) {
+        Some(host) => Some(remote_path::join(host, machine::get(host).home()?)),
+        None => home_directory(),
+    }
 }
 
 /// The app's own files (settings, projects, plugins): `~/Library/Application
@@ -387,28 +258,11 @@ fn xdg_directory(variable: &str, fallback: &str) -> Option<PathBuf> {
         .or_else(|| Some(home_directory()?.join(fallback)))
 }
 
-pub(crate) fn same_directory(cwd: &str, workspace: &Path) -> bool {
-    let cwd = Path::new(cwd);
-    cwd == workspace || crate::platform::canonical(cwd).is_ok_and(|cwd| cwd == workspace)
-}
-
-pub(crate) fn trim_line(line: &[u8]) -> &[u8] {
-    let mut end = line.len();
-    while end > 0 && matches!(line[end - 1], b'\n' | b'\r') {
-        end -= 1;
-    }
-    &line[..end]
-}
-
-pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pi_gpui_host::sessions::{encode_workspace, session_directories_of, setting_session_dir};
+    use std::fs::File;
     use std::io::Write as _;
 
     #[test]
@@ -476,7 +330,7 @@ mod tests {
         writeln!(file, r#"{{"type":"message","id":"a","message":{{"role":"user","content":"  \nFirst question\nsecond line"}}}}"#).expect("write");
         drop(file);
         assert_eq!(
-            read_title(&session, &workspace).as_deref(),
+            session_title(&session, &workspace).as_deref(),
             Some("First question")
         );
 
@@ -491,11 +345,11 @@ mod tests {
         .expect("write");
         drop(file);
         assert_eq!(
-            read_title(&session, &workspace).as_deref(),
+            session_title(&session, &workspace).as_deref(),
             Some("Refactoring")
         );
 
-        assert_eq!(read_title(&session, Path::new("/elsewhere")), None);
+        assert_eq!(session_title(&session, Path::new("/elsewhere")), None);
         fs::remove_dir_all(&directory).ok();
     }
 

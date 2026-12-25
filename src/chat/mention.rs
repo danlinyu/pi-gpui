@@ -11,7 +11,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
-use std::fs;
+
 use std::io::{BufRead, BufReader};
 use std::ops::Range;
 use std::path::Path;
@@ -380,21 +380,43 @@ pub(crate) fn list_workspace_files(workspace: &Path, cancel: &AtomicBool) -> Vec
     build_entries(files, dirs)
 }
 
+const GIT_FILES: [&str; 5] = [
+    "ls-files",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "-z",
+];
+
+/// A path of `git ls-files` as the menu shows it, if it does.
+fn file_name(raw: &str) -> Option<String> {
+    let normalized = raw.replace('\\', "/");
+    let shown = !normalized.is_empty()
+        && !normalized.ends_with(".DS_Store")
+        && !normalized.starts_with("../");
+    shown.then_some(normalized)
+}
+
 /// Reads `git ls-files` as it streams and stops git once there are enough
 /// paths or the load is cancelled, so a huge repository costs no more than
 /// `MAX_INDEXED_ENTRIES` paths.
 fn git_files(workspace: &Path, cancel: &AtomicBool) -> Option<Vec<String>> {
+    if crate::remote_path::is_remote(workspace) {
+        let output = crate::place::git(workspace, &GIT_FILES).ok()?;
+        return output.success.then(|| {
+            output
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter_map(|raw| file_name(std::str::from_utf8(raw).ok()?))
+                .take(MAX_INDEXED_ENTRIES)
+                .collect()
+        });
+    }
     let mut command = Command::new("git");
     command
         .arg("-C")
         .arg(workspace)
-        .args([
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ])
+        .args(GIT_FILES)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -427,11 +449,7 @@ fn git_files(workspace: &Path, cancel: &AtomicBool) -> Option<Vec<String>> {
         let Ok(raw) = std::str::from_utf8(&record) else {
             continue;
         };
-        let normalized = raw.replace('\\', "/");
-        if normalized.ends_with(".DS_Store") || normalized.starts_with("../") {
-            continue;
-        }
-        files.push(normalized);
+        files.extend(file_name(raw));
     }
     if stopped {
         // Nothing reads git's output any more; end it instead of letting it
@@ -451,31 +469,24 @@ fn walk_directory(root: &Path, cancel: &AtomicBool) -> (Vec<String>, Vec<String>
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let Ok(read) = fs::read_dir(&directory) else {
+        let Ok(read) = crate::place::read_dir(&directory) else {
             continue;
         };
-        for item in read.flatten() {
-            let name = item.file_name().to_string_lossy().into_owned();
-            if SKIPPED_NAMES.contains(&name.as_str()) {
+        for item in read {
+            if SKIPPED_NAMES.contains(&item.name.as_str()) || item.is_link {
                 continue;
             }
-            let Ok(file_type) = item.file_type() else {
-                continue;
-            };
-            if file_type.is_symlink() {
-                continue;
-            }
-            let path = item.path();
+            let path = item.path;
             let Ok(relative) = path.strip_prefix(root) else {
                 continue;
             };
             let relative = relative.to_string_lossy().replace('\\', "/");
-            if file_type.is_dir() {
+            if item.is_dir {
                 dirs.push(relative);
                 if depth + 1 < MAX_WALK_DEPTH {
                     queue.push_back((path, depth + 1));
                 }
-            } else if file_type.is_file() {
+            } else {
                 files.push(relative);
             }
             if files.len() + dirs.len() >= MAX_INDEXED_ENTRIES {
@@ -531,6 +542,8 @@ fn build_entries(files: Vec<String>, extra_dirs: Vec<String>) -> Vec<MentionEntr
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn sample_entries() -> Vec<MentionEntry> {

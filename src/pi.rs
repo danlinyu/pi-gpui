@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc;
 
+pub use pi_gpui_host::sessions::Launch;
+
 use crate::jsonl::{JsonlMessage, JsonlProcess};
+use crate::{machine, place, remote_path};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -113,40 +116,6 @@ pub fn compatibility_json() -> String {
     .to_string()
 }
 
-/// How a setup runs pi (see `setups.rs`). Empty for the default setup: the
-/// pi found on the system, with its own agent directory.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Launch {
-    /// The pi to run instead of the one found on the system.
-    pub executable: Option<PathBuf>,
-    /// pi's config directory (accounts, settings, extensions, sessions)
-    /// instead of `~/.pi/agent`.
-    pub agent_dir: Option<PathBuf>,
-    pub env: Vec<(String, String)>,
-    /// More arguments for the pi of a session.
-    pub args: Vec<String>,
-}
-
-impl Launch {
-    /// The agent directory pi uses with this launch: the setup's, else the
-    /// one the environment names, else `~/.pi/agent`.
-    pub fn agent_directory(&self) -> Option<PathBuf> {
-        self.agent_dir
-            .clone()
-            .or_else(|| self.variable("PI_CODING_AGENT_DIR").map(PathBuf::from))
-            .or_else(|| crate::sessions::home_directory().map(|home| home.join(".pi/agent")))
-    }
-
-    /// A variable as pi will see it: the setup's own, else the app's.
-    pub fn variable(&self, name: &str) -> Option<OsString> {
-        self.env
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| OsString::from(value))
-            .or_else(|| std::env::var_os(name))
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Installation {
     pub executable: PathBuf,
@@ -167,6 +136,53 @@ impl Installation {
             command.env(name, value);
         }
         command
+    }
+
+    /// Runs this pi with `arguments` to its end, here or on its machine.
+    pub fn run(&self, arguments: &[&str], timeout: Duration) -> std::io::Result<place::Output> {
+        if let Some(host) = &self.launch.host {
+            return place::run(
+                host,
+                serde_json::json!({
+                    "program": self.executable,
+                    "args": arguments,
+                    "env": self.variables_there(),
+                    "timeout": timeout.as_millis() as u64,
+                }),
+            );
+        }
+        let output = self
+            .command()
+            .args(arguments)
+            .stdin(Stdio::null())
+            .output()?;
+        Ok(place::Output {
+            success: output.status.success(),
+            status: output.status.to_string(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    }
+
+    /// The variables of the setup for a pi on another machine; its `PATH` is
+    /// the host program's business.
+    pub fn variables_there(&self) -> serde_json::Map<String, serde_json::Value> {
+        let agent_dir = self.launch.agent_dir.as_ref();
+        agent_dir
+            .map(|directory| {
+                (
+                    "PI_CODING_AGENT_DIR".to_string(),
+                    directory.display().to_string().into(),
+                )
+            })
+            .into_iter()
+            .chain(
+                self.launch
+                    .env
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone().into())),
+            )
+            .collect()
     }
 
     /// The variables `command` sets, for the places that start pi another
@@ -193,6 +209,15 @@ impl Installation {
 #[derive(Clone, Debug)]
 pub enum CheckError {
     NotFound,
+    /// No pi on another machine.
+    NotFoundThere {
+        host: String,
+    },
+    /// No connection to the machine; it is tried again by itself.
+    Unreachable {
+        host: String,
+        reason: String,
+    },
     VersionUnreadable {
         executable: PathBuf,
         details: String,
@@ -207,6 +232,12 @@ impl fmt::Display for CheckError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CheckError::NotFound => formatter.write_str(&t!("pi-not-found")),
+            CheckError::NotFoundThere { host } => {
+                formatter.write_str(&t!("pi-not-found-there", host = host))
+            }
+            CheckError::Unreachable { host, reason } => {
+                formatter.write_str(&t!("machine-not-connected", host = host, reason = reason))
+            }
             CheckError::VersionUnreadable {
                 executable,
                 details,
@@ -247,6 +278,9 @@ fn command(executable: &Path) -> Command {
 
 /// Finds pi, reads its version and checks that the app supports it.
 pub fn check_installation(launch: &Launch) -> Result<Installation, CheckError> {
+    if let Some(host) = &launch.host {
+        return check_installation_there(host, launch);
+    }
     let executable = match &launch.executable {
         // A setup names its pi; a wrong path is its own mistake to show.
         Some(executable) if executable.is_file() => executable.clone(),
@@ -287,6 +321,74 @@ pub fn check_installation(launch: &Launch) -> Result<Installation, CheckError> {
         Err(CheckError::Unsupported {
             installation: Box::new(installation),
         })
+    }
+}
+
+/// The same for a pi on another machine. `agent_dir` may start with `~`; the
+/// result has full paths of that machine.
+fn check_installation_there(host: &str, launch: &Launch) -> Result<Installation, CheckError> {
+    let machine = machine::get(host);
+    let unreachable = |reason: String| CheckError::Unreachable {
+        host: host.to_string(),
+        reason,
+    };
+    let find = |path: &Path| machine.request("fs.stat", serde_json::json!({ "path": path }));
+    let executable = match &launch.executable {
+        Some(executable) => match find(executable) {
+            Ok(_) => expand_there(&machine, executable),
+            Err(error) if error.is_offline() => return Err(unreachable(error.message)),
+            Err(_) => {
+                return Err(CheckError::VersionUnreadable {
+                    executable: executable.clone(),
+                    details: t!("pi-no-such-file"),
+                });
+            }
+        },
+        None => machine
+            .request("which", serde_json::json!({ "name": "pi" }))
+            .map_err(|error| unreachable(error.message))?["path"]
+            .as_str()
+            .map(PathBuf::from)
+            .ok_or_else(|| CheckError::NotFoundThere {
+                host: host.to_string(),
+            })?,
+    };
+    let mut launch = launch.clone();
+    launch.agent_dir = launch
+        .agent_dir
+        .map(|directory| expand_there(&machine, &directory));
+    let mut installation = Installation {
+        executable: executable.clone(),
+        version: MIN_PI,
+        launch,
+    };
+    let output = installation
+        .run(&["--version"], COMMAND_TIMEOUT)
+        .map_err(|error| unreachable(error.to_string()))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    installation.version =
+        Version::find_in(&text).ok_or_else(|| CheckError::VersionUnreadable {
+            executable,
+            details: if output.success {
+                t!("pi-unexpected-output", output = text.trim())
+            } else {
+                String::from_utf8_lossy(&output.stderr).trim().to_string()
+            },
+        })?;
+    if supports(installation.version) {
+        Ok(installation)
+    } else {
+        Err(CheckError::Unsupported {
+            installation: Box::new(installation),
+        })
+    }
+}
+
+/// `~/x` with the home folder of the machine.
+fn expand_there(machine: &machine::Machine, path: &Path) -> PathBuf {
+    match (path.strip_prefix("~"), machine.home()) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.to_path_buf(),
     }
 }
 
@@ -569,6 +671,13 @@ pub fn spawn_pi(
     session: Option<&Path>,
     extensions: &[PathBuf],
 ) -> std::io::Result<(JsonlProcess, mpsc::Receiver<JsonlMessage>)> {
+    if remote_path::host(workspace) != installation.launch.host.as_deref() {
+        // A project never runs on the wrong machine, whatever went wrong.
+        return Err(std::io::Error::other(t!("machine-wrong-project")));
+    }
+    if let Some((host, there)) = remote_path::split(workspace) {
+        return Ok(spawn_pi_there(installation, host, there, session));
+    }
     let mut command = installation.command();
     command.args(["--mode", "rpc"]);
     if let Some(bridge) = bridge_extension() {
@@ -587,6 +696,43 @@ pub fn spawn_pi(
     JsonlProcess::spawn(&mut command)
 }
 
+/// The same on another machine. Extensions of plugins stay out: they talk to
+/// a program on this computer.
+fn spawn_pi_there(
+    installation: &Installation,
+    host: &str,
+    workspace: PathBuf,
+    session: Option<&Path>,
+) -> (JsonlProcess, mpsc::Receiver<JsonlMessage>) {
+    let session = session.map(remote_path::there);
+    let program = installation.executable.clone();
+    let variables = installation.variables_there();
+    let own = installation.launch.args.clone();
+    let (process, receiver) = machine::get(host).start_pi(move |machine| {
+        let bridge = machine.keep("pi-gpui-bridge.ts", BRIDGE_SOURCE)?;
+        let mut args = vec![
+            "--mode".to_string(),
+            "rpc".into(),
+            "--extension".into(),
+            bridge,
+        ];
+        if let Some(session) = &session {
+            args.extend(["--session".into(), session.display().to_string()]);
+        }
+        args.extend(own.iter().cloned());
+        Ok(serde_json::json!({
+            "program": &program,
+            "cwd": &workspace,
+            "args": args,
+            "session": &session,
+            "env": &variables,
+        }))
+    });
+    (JsonlProcess::elsewhere(process), receiver)
+}
+
+const BRIDGE_SOURCE: &str = include_str!("../extensions/pi-gpui-bridge.ts");
+
 /// The app's own extension (session tree navigation, see
 /// `extensions/pi-gpui-bridge.ts`). It is embedded in the binary and written
 /// to the app's data directory, then loaded with `--extension` for our pi
@@ -595,14 +741,13 @@ pub fn spawn_pi(
 pub fn bridge_extension() -> Option<&'static Path> {
     static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     PATH.get_or_init(|| {
-        const SOURCE: &str = include_str!("../extensions/pi-gpui-bridge.ts");
         let dir = crate::sessions::app_data_directory()?.join("extensions");
         let path = dir.join("pi-gpui-bridge.ts");
         // Left over from when the app was called Pi GPU UI.
         let _ = std::fs::remove_file(dir.join("pi-gpu-ui-bridge.ts"));
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(SOURCE) {
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(BRIDGE_SOURCE) {
             let written =
-                std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, SOURCE));
+                std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, BRIDGE_SOURCE));
             if let Err(error) = written {
                 eprintln!("pi-gpui: could not write the bridge extension: {error}");
                 return None;
@@ -649,6 +794,10 @@ pub async fn rename_session(
             }
             _ => {}
         }
+    }
+    if remote_path::is_remote(&workspace) {
+        process.leave();
+        return result;
     }
     // Closing stdin ends pi; wait for it so the session file is complete.
     drop(process);

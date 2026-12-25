@@ -118,6 +118,7 @@ text_args!(
     std::path::Display<'_>,
     std::borrow::Cow<'_, str>,
     std::io::Error,
+    crate::machine::Failure,
     serde_json::Error,
     std::process::ExitStatus,
     crate::pi::Version,

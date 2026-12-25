@@ -98,6 +98,9 @@ hub-new-session = New session
 hub-close-question = Close "{ $title }"?
 hub-close-about = pi is still working in this session. Closing it stops the run. The session itself is kept.
 hub-close = Close
+hub-stop-pi = Stop pi
+hub-stop-question = Stop pi in "{ $title }"?
+hub-stop = Stop
 hub-cancel = Cancel
 hub-projects-not-saved = Could not save the project list: { $error }
 hub-close-all-sessions = Close all sessions
@@ -300,6 +303,9 @@ chat-provider-error = Provider error
 chat-response-interrupted = Response interrupted.
 chat-hide-output = Hide output
 chat-show-output = Show output
+chat-hide-details = Hide details
+chat-show-details = Show details
+chat-show-in-full = Show in full
 chat-hide-summary = Hide summary
 chat-show-summary = Show summary
 chat-hide-thought = Hide thought
@@ -446,6 +452,9 @@ log-cut-and-gone = pi cut this output, and its full log file is gone.
 log-no-output-yet = No output yet…
 log-no-output = No output.
 log-copy-the-log = Copy the log
+log-call = Call
+log-output = Output
+log-copy-the-call = Copy the call
 log-open-in-editor = Open in editor
 log-close = Close
 
@@ -662,14 +671,6 @@ settings-scrollbar-about = System follows your device: on macOS the "Show scroll
 settings-scrollbar-system = System
 settings-scrollbar-always = Always
 settings-scrollbar-never = Never
-settings-mention-color = File mentions
-settings-mention-color-about = Highlight color for @ file references in messages. Any hex color can be set in settings.json.
-settings-mention-color-accent = Accent
-settings-mention-color-blue = Blue
-settings-mention-color-green = Green
-settings-mention-color-amber = Amber
-settings-mention-color-purple = Purple
-settings-mention-color-red = Red
 settings-file-tabs = File tabs
 settings-file-tabs-about = Where files from the Files panel open.
 settings-file-tabs-tabs = Tabs
@@ -904,7 +905,70 @@ setups-extras = Variables: { $variables }, arguments: { $arguments }
 # Above the list of model providers: whose accounts they are.
 setups-providers-of = Accounts of
 
-# Workbench: composer controls, follow-up queue, inline shell, session menu & notifications.
+## Setups on other machines
+
+# Section on the Settings page: machines that run pi for the app, reached with ssh.
+remote-title = Other machines
+remote-about = pi runs on another machine and the app connects to it with ssh. pi goes on working there when you close the app or lose the connection. Signing in with ssh must work without a password. On the first connection the app puts a small helper program into ~/.pi-gpui on that machine; deleting the folder removes it.
+remote-new = Add machine
+
+# What comes after "ssh": a name from ~/.ssh/config or user@address.
+remote-field-host = Address for ssh
+remote-field-pi-placeholder = pi, as found on that machine
+remote-connected = Connected to { $host }
+remote-connecting = Connecting to { $host }…
+remote-installing = Setting up { $host }…
+remote-retry = Connect again
+remote-reload = Reload pi and the open sessions on this machine
+remote-goes-on = pi goes on working on { $host }. The green dot in the sidebar shows it; you can stop it there.
+remote-add-project = Add project
+remote-no-projects = No projects yet
+remote-folder-placeholder = Folder on that machine
+# The dialog that chooses a folder there. $name is the name of the setup.
+remote-folder-title = Add a project on { $name }
+# In place of the version in the sidebar; very little room.
+remote-no-pi = no pi
+remote-not-a-folder = That is not a folder.
+remote-offline-title = No connection to { $host }
+remote-chip-offline = { $host }: no connection
+remote-try-in-a-terminal = Try it in a terminal
+remote-setups-not-a-list = "remote_setups" must be a list of setups.
+remote-setups-no-host = Setup { $number } in "remote_setups" has no "host" that ssh can use, so it is left out.
+remote-upload-failed = { $file } could not be copied to { $host }: { $error }
+remote-upload-folder = { $file } is a folder. Only files can be attached to a session on another machine.
+remote-upload-too-big = { $file } is too big to attach. Files up to 100 MB can be copied to another machine.
+
+# Above the message field while the connection is lost.
+remote-chat-offline = No connection. pi goes on working on { $host }; connecting again…
+remote-chat-sending = Sending
+
+# $reason is a sentence from below or ssh's own words.
+machine-not-connected = No connection to { $host }: { $reason }
+machine-no-answer = { $host } does not answer.
+machine-lost = The connection to { $host } was lost.
+machine-no-login = { $host } refused to sign in. ssh must work with a key, without a password.
+machine-unknown-host-key = ssh does not know the key of { $host } yet. Connect once with ssh in a terminal and confirm it.
+machine-no-ssh = ssh could not be started: { $error }
+machine-other-version = { $host } has a helper of another version of the app that is still working. Update the app on both computers.
+machine-unknown-system = { $host } runs { $system }. pi can run there for the app only on macOS and Linux (x86_64 and arm64).
+machine-program-missing = The helper for { $target } is missing from this build of the app.
+machine-install-failed = The helper could not be started on { $host }.
+machine-pi-gone = pi stopped while there was no connection, for example because the machine was restarted. The session is saved; reload it to go on.
+
+# After "pi stopped": why.
+machine-pi-taken = This session was opened in another window or on another computer.
+machine-wrong-project = This project is on a machine that no setup names any more.
+pi-not-found-there = pi was not found on { $host }. Install it there, or set its path in Settings.
+
+# Workbench additions
+settings-mention-color = File mentions
+settings-mention-color-about = Highlight color for @ file references in messages. Any hex color can be set in settings.json.
+settings-mention-color-accent = Accent
+settings-mention-color-blue = Blue
+settings-mention-color-green = Green
+settings-mention-color-amber = Amber
+settings-mention-color-purple = Purple
+settings-mention-color-red = Red
 chat-attach-files = Attach files or folders
 chat-attach-prompt = Attach
 chat-bash-already-running = A shell command is already running. Press Esc to stop it first.
@@ -932,8 +996,6 @@ settings-behavior = Behavior
 settings-notify-on-complete = Completion notifications
 settings-notify-on-complete-about = Send a desktop notification when a run finishes or needs input while the window is unfocused.
 titlebar-session-actions = Session actions
-
-# Workbench Milestone 2: actionable Changes panel, Command Palette, Resources manager.
 changes-ask-review = Ask agent to review file
 changes-ask-review-all = Ask agent to review all changes
 changes-branch = Current branch: { $branch }
@@ -988,8 +1050,6 @@ resources-skills-empty = No skills or prompt templates found.
 resources-skills-title = Skills & Prompt Templates
 resources-title = Extensions, Skills, MCP & Models
 titlebar-command-palette = Command palette
-
-# Workbench Milestones 3 & 4: Mission Control, Git Worktrees, Terminal, Plan/Approval mode, Checkpoints.
 chat-mode-ask = Ask
 chat-mode-ask-tooltip = Ask approval mode: confirm edits and shell commands before running. Click to cycle (Auto / Ask / Plan).
 chat-mode-auto = Auto
@@ -1039,7 +1099,6 @@ worktree-remove = Remove worktree
 worktree-removed = Removed worktree { $branch }.
 worktree-stop-before-remove = Stop running sessions in this worktree before removing it.
 worktree-view-changes = Open Changes panel
-
 status-usage-unlimited = Unlimited
 status-usage-local = Local
 status-usage-unlimited-local = Unlimited (local)

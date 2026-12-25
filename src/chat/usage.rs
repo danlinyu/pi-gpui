@@ -161,7 +161,7 @@ pub(super) fn compaction_reserve(
     model: &str,
 ) -> Option<u64> {
     let read = |path: PathBuf| -> Value {
-        std::fs::read(path)
+        crate::place::read(&path, 1024 * 1024)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .map(|settings| settings["compaction"].clone())

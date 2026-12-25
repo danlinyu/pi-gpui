@@ -2,10 +2,8 @@
 //! status like Zed's project panel. Folders are read lazily when expanded.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use gpui::{
     AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, KeyBinding, MouseButton,
@@ -14,6 +12,8 @@ use gpui::{
 };
 
 use crate::diff::FileStatus;
+use crate::place;
+use crate::remote_path;
 use crate::settings::Settings;
 use crate::ui::prelude::*;
 
@@ -32,6 +32,8 @@ const KEY_CONTEXT: &str = "FileTree";
 const ROW_HEIGHT: f32 = 24.;
 /// Not worth showing: git's own data and Finder's folder metadata.
 const SKIPPED_NAMES: [&str; 2] = [".git", ".DS_Store"];
+/// Untracked files on another machine whose lines are counted.
+const MAX_COUNTED_ELSEWHERE: usize = 100;
 
 pub fn bind_keys(cx: &mut gpui::App) {
     cx.bind_keys([
@@ -178,7 +180,7 @@ impl FilesPanel {
         let mut directories = vec![root.clone()];
         directories.extend(self.expanded.iter().cloned());
         let load = cx.background_spawn(async move {
-            let listings: Vec<(PathBuf, Result<Vec<Entry>, String>)> = directories
+            let listings: Vec<(PathBuf, std::io::Result<Vec<Entry>>)> = directories
                 .into_iter()
                 .map(|directory| {
                     let listing = read_directory(&directory);
@@ -191,6 +193,13 @@ impl FilesPanel {
             let (listings, git) = load.await;
             this.update(cx, |this, cx| {
                 this.refreshing = false;
+                // Without a connection the last known files stay.
+                let offline =
+                    |listing: &std::io::Result<_>| listing.as_ref().is_err_and(place::is_offline);
+                if !this.children.is_empty() && listings.iter().any(|(_, list)| offline(list)) {
+                    cx.notify();
+                    return;
+                }
                 this.children.clear();
                 this.error = None;
                 for (directory, listing) in listings {
@@ -199,7 +208,7 @@ impl FilesPanel {
                             this.children.insert(directory, entries);
                         }
                         Err(error) if Some(&directory) == this.workspace.as_ref() => {
-                            this.error = Some(error);
+                            this.error = Some(error.to_string());
                         }
                         // Gone since it was expanded.
                         Err(_) => {
@@ -487,7 +496,11 @@ impl FilesPanel {
 
     fn render_menu(&self, menu: &FileMenu, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let is_dir = fs::metadata(&menu.path).is_ok_and(|metadata| metadata.is_dir());
+        let is_dir = self
+            .rows
+            .iter()
+            .any(|row| row.entry.path == menu.path && row.entry.is_dir);
+        let elsewhere = remote_path::is_remote(&menu.path);
         let item = |id: &'static str, icon: IconName, label: String| {
             h_flex()
                 .id(id)
@@ -570,7 +583,8 @@ impl FilesPanel {
                     }))
                     .children(open)
                     .child(insert)
-                    .child(reveal)
+                    // The file manager only sees this computer.
+                    .when(!elsewhere, |this| this.child(reveal))
                     .child(copy),
             ),
         )
@@ -675,23 +689,14 @@ impl Render for FilesPanel {
 }
 
 /// Folders first, then files, by name ignoring case.
-fn read_directory(directory: &Path) -> Result<Vec<Entry>, String> {
-    let mut entries: Vec<Entry> = fs::read_dir(directory)
-        .map_err(|error| error.to_string())?
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if SKIPPED_NAMES.contains(&name.as_str()) {
-                return None;
-            }
-            let path = entry.path();
-            // Follows symlinks, so a linked folder can be opened.
-            let is_dir = fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir());
-            Some(Entry {
-                name: name.into(),
-                path,
-                is_dir,
-            })
+fn read_directory(directory: &Path) -> std::io::Result<Vec<Entry>> {
+    let mut entries: Vec<Entry> = place::read_dir(directory)?
+        .into_iter()
+        .filter(|entry| !SKIPPED_NAMES.contains(&entry.name.as_str()))
+        .map(|entry| Entry {
+            name: entry.name.into(),
+            path: entry.path,
+            is_dir: entry.is_dir,
         })
         .collect();
     entries.sort_by(|left, right| {
@@ -706,21 +711,14 @@ fn read_directory(directory: &Path) -> Result<Vec<Entry>, String> {
 /// Empty outside a git work tree or when git is missing.
 fn git_state(workspace: &Path) -> GitState {
     let run = |arguments: &[&str]| -> Option<Vec<u8>> {
-        let mut command = Command::new("git");
-        command
-            .arg("-C")
-            .arg(workspace)
-            .args(arguments)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null());
-        crate::platform::hide_console(&mut command);
-        let output = command.output().ok()?;
-        output.status.success().then_some(output.stdout)
+        let output = place::git(workspace, arguments).ok()?;
+        output.success.then_some(output.stdout)
     };
     let Some(root) = run(&["rev-parse", "--show-toplevel"]) else {
         return GitState::default();
     };
-    let root = PathBuf::from(String::from_utf8_lossy(&root).trim_end_matches(['\n', '\r']));
+    let root = String::from_utf8_lossy(&root);
+    let root = remote_path::beside(workspace, root.trim_end_matches(['\n', '\r']));
     let Some(status) = run(&["status", "--porcelain=v1", "-z", "--ignored"]) else {
         return GitState::default();
     };
@@ -728,10 +726,19 @@ fn git_state(workspace: &Path) -> GitState {
     if let Some(numstat) = run(&["diff", "HEAD", "--numstat", "-z", "--no-renames"]) {
         state.line_changes = parse_numstat(&String::from_utf8_lossy(&numstat), &root);
     }
-    for (path, status) in &state.status {
-        if *status == FileStatus::Untracked
-            && let Some(lines) = count_lines(path)
-        {
+    // One request per file on another machine, so only for so many.
+    let counted = if remote_path::is_remote(workspace) {
+        MAX_COUNTED_ELSEWHERE
+    } else {
+        usize::MAX
+    };
+    for (path, _) in state
+        .status
+        .iter()
+        .filter(|(_, status)| **status == FileStatus::Untracked)
+        .take(counted)
+    {
+        if let Some(lines) = count_lines(path) {
             state.line_changes.insert(path.clone(), (lines, 0));
         }
     }
@@ -757,10 +764,10 @@ fn parse_numstat(output: &str, root: &Path) -> HashMap<PathBuf, (usize, usize)> 
 /// Line count of a small untracked text file, all of it new.
 fn count_lines(path: &Path) -> Option<usize> {
     const MAX_BYTES: u64 = 1024 * 1024;
-    if fs::metadata(path).ok()?.len() > MAX_BYTES {
+    if place::metadata(path).ok()?.len > MAX_BYTES {
         return None;
     }
-    let bytes = fs::read(path).ok()?;
+    let bytes = place::read(path, MAX_BYTES).ok()?;
     if bytes.is_empty() || bytes.contains(&0) {
         return None;
     }

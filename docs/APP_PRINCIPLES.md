@@ -112,7 +112,9 @@ pi 1.4 does not prevent two processes from opening the same session. So inside t
 
 The session list is built by reading pi's session directory (read-only, matched by the `cwd` field in each file header): pi has no RPC command that lists sessions. A session is opened with `pi --mode rpc --session <file>`, and its history comes from the `get_messages` command.
 
-Extra hub features, such as schedules, a Git panel or remote machines, are discussed separately. They must never become required for opening a project and talking to pi.
+On another machine ([REMOTE.md](REMOTE.md)) the same rules hold. Our host program there owns processes and connections, nothing else: sessions and accounts stay pi's, it never decides anything for pi, and it is reached only over ssh.
+
+Extra hub features, such as schedules or a Git panel, are discussed separately. They must never become required for opening a project and talking to pi.
 
 ## 6. Responsiveness is a requirement
 

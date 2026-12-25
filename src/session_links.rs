@@ -5,8 +5,6 @@
 //! transcript shows a button that opens the session, when its project is in
 //! the sidebar.
 
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use gpui::{Global, SharedString};
@@ -69,8 +67,10 @@ pub fn collect(
     tool: &str,
     args: &Value,
     details: &Value,
+    workspace: &Path,
 ) -> Vec<LinkSpec> {
     let mut links = Vec::new();
+    let push = |links: &mut Vec<LinkSpec>, file: &str, label| push(links, file, label, workspace);
     for item in details["piGpui"]["sessionLinks"]
         .as_array()
         .into_iter()
@@ -101,17 +101,17 @@ pub fn collect(
     links
 }
 
-fn push(links: &mut Vec<LinkSpec>, file: &str, label: Option<String>) {
+fn push(links: &mut Vec<LinkSpec>, file: &str, label: Option<String>, workspace: &Path) {
     let file = file.trim();
     if file.is_empty() {
         return;
     }
     let file = match file.strip_prefix("~/") {
-        Some(rest) => match sessions::home_directory() {
+        Some(rest) => match sessions::home_of(workspace) {
             Some(home) => home.join(rest),
             None => PathBuf::from(file),
         },
-        None => PathBuf::from(file),
+        None => crate::remote_path::beside(workspace, file),
     };
     if !links.iter().any(|link| link.file == file) {
         links.push(LinkSpec { file, label });
@@ -140,8 +140,9 @@ fn walk(value: &Value, path: &[&str], found: &mut Vec<String>) {
 /// Reads the session header and title. Blocks on the filesystem.
 pub fn inspect(file: &Path) -> LinkState {
     let shown = sessions::display_path(file);
-    let handle = match File::open(file) {
-        Ok(handle) => handle,
+    // The header is the first line, and it is short.
+    let head = match crate::place::read(file, 256 * 1024) {
+        Ok(head) => head,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return unavailable(
                 t!("link-file-not-found"),
@@ -155,14 +156,8 @@ pub fn inspect(file: &Path) -> LinkState {
             );
         }
     };
-    let mut first = Vec::new();
-    if let Err(error) = BufReader::new(handle).read_until(b'\n', &mut first) {
-        return unavailable(
-            t!("link-unreadable"),
-            t!("link-unreadable-long", file = shown, error = error),
-        );
-    }
-    let header: Option<Value> = serde_json::from_slice(sessions::trim_line(&first)).ok();
+    let first = head.split(|byte| *byte == b'\n').next().unwrap_or(&head);
+    let header: Option<Value> = serde_json::from_slice(sessions::trim_line(first)).ok();
     let Some(cwd) = header
         .as_ref()
         .filter(|header| header["type"] == "session")
@@ -173,7 +168,7 @@ pub fn inspect(file: &Path) -> LinkState {
             t!("link-not-a-session-long", file = shown),
         );
     };
-    let workspace = PathBuf::from(cwd);
+    let workspace = crate::remote_path::beside(file, cwd);
     let title = sessions::session_title(file, &workspace).unwrap_or_else(|| {
         file.file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -218,7 +213,7 @@ mod tests {
                 label: None,
             },
         ];
-        let links = collect(&rules, "subagent", &args, &details);
+        let links = collect(&rules, "subagent", &args, &details, Path::new("/w"));
         let files: Vec<_> = links
             .iter()
             .map(|link| link.file.to_str().unwrap())
@@ -229,7 +224,7 @@ mod tests {
         );
         assert_eq!(links[1].label.as_deref(), Some("Reviewer"));
         assert_eq!(links[2].label.as_deref(), Some("Subagent"));
-        assert!(collect(&rules, "read", &args, &json!({})).is_empty());
+        assert!(collect(&rules, "read", &args, &json!({}), Path::new("/w")).is_empty());
     }
 
     #[test]

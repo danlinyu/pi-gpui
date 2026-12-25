@@ -114,7 +114,8 @@ pub(super) fn builtin() -> Vec<SlashCommand> {
 }
 
 /// pi's commands from a `get_commands` response.
-pub(super) fn from_pi(data: &Value) -> Vec<SlashCommand> {
+/// `workspace` tells which machine the paths are on.
+pub(super) fn from_pi(data: &Value, workspace: &Path) -> Vec<SlashCommand> {
     data["commands"]
         .as_array()
         .into_iter()
@@ -139,7 +140,9 @@ pub(super) fn from_pi(data: &Value) -> Vec<SlashCommand> {
                 source,
                 arguments: None,
                 keys: None,
-                path: command["sourceInfo"]["path"].as_str().map(PathBuf::from),
+                path: command["sourceInfo"]["path"]
+                    .as_str()
+                    .map(|path| crate::remote_path::beside(workspace, path)),
             })
         })
         .collect()
@@ -247,7 +250,8 @@ fn mentioned_skills<'a>(message: &str, commands: &'a [SlashCommand]) -> Vec<&'a 
 fn skill_block(skill: &SlashCommand) -> Option<String> {
     let path = skill.path.as_deref()?;
     let name = skill.name.strip_prefix("skill:")?;
-    let content = std::fs::read_to_string(path).ok()?;
+    let content = crate::place::read_to_string(path).ok()?;
+    let path = crate::remote_path::there(path);
     Some(format!(
         "<skill name=\"{name}\" location=\"{}\">\nReferences are relative to {}.\n\n{}\n</skill>",
         path.display(),

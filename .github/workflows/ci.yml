@@ -6,9 +6,9 @@ name: CI
 on:
   push:
     branches: [main]
-    paths: ["src/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-linux.sh", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
+    paths: ["src/**", "crates/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-linux.sh", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
   pull_request:
-    paths: ["src/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-linux.sh", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
+    paths: ["src/**", "crates/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-linux.sh", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
   workflow_dispatch:
 
 permissions:
@@ -30,7 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       - name: Install cargo-about
         run: cargo install cargo-about --locked --features cli --version 0.9.3

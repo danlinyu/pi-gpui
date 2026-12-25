@@ -340,7 +340,7 @@ impl HubView {
         let mut rows = Vec::new();
         rows.push(
             div()
-                .pb(px(10.))
+                .py(px(12.))
                 .child(
                     Label::new(t!("login-about", file = auth_file))
                         .size(LabelSize::Small)

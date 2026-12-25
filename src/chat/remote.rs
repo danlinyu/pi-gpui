@@ -241,8 +241,9 @@ impl ChatView {
                 JsonlMessage::Malformed(_) => None,
                 JsonlMessage::Exited { status, .. } => Some(json!({
                     "type": "process_exited",
-                    "code": status.and_then(|status| status.code()),
+                    "code": status.as_ref().and_then(|status| status.code),
                 })),
+                JsonlMessage::Link(_) => None,
             })
             .collect();
         let handle = self.handle.clone();

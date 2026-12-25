@@ -8,9 +8,9 @@ name: CI macOS
 on:
   push:
     branches: [main]
-    paths: ["src/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle.sh", "script/notarize.sh", "script/third-party-licenses.sh", "resources/**", ".github/workflows/ci-macos.yml"]
+    paths: ["src/**", "crates/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle.sh", "script/notarize.sh", "script/third-party-licenses.sh", "resources/**", ".github/workflows/ci-macos.yml"]
   pull_request:
-    paths: ["src/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle.sh", "script/notarize.sh", "script/third-party-licenses.sh", "resources/**", ".github/workflows/ci-macos.yml"]
+    paths: ["src/**", "crates/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle.sh", "script/notarize.sh", "script/third-party-licenses.sh", "resources/**", ".github/workflows/ci-macos.yml"]
   workflow_dispatch:
 
 permissions:
@@ -30,12 +30,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       - name: Install cargo-about
         run: cargo install cargo-about --locked --features cli --version 0.9.3
 
+      # The app carries the program for servers in four builds, all made here.
+      - name: Build the programs for servers
+        run: script/host-programs.sh
+
       - name: Build the app bundle
+        env:
+          REQUIRE_HOST_PROGRAMS: 1
         run: script/bundle.sh
 
       - name: Package

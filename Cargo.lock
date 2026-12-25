@@ -3632,7 +3632,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pi-gpui"
-version = "0.2.40-workbench.7"
+version = "0.3.2-workbench.1"
 dependencies = [
  "base64 0.23.1",
  "block",
@@ -3643,6 +3643,7 @@ dependencies = [
  "libc",
  "minisign-verify",
  "objc",
+ "pi-gpui-host",
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
  "raw-window-handle",
@@ -3658,6 +3659,15 @@ dependencies = [
  "vt100",
  "windows 0.61.3",
  "winresource",
+]
+
+[[package]]
+name = "pi-gpui-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "regex",
+ "serde_json",
 ]
 
 [[package]]

@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 
 use super::mention;
+use crate::remote_path;
 use crate::sessions;
 
 /// A path as pi or the user wrote it, and the line to show in it.
@@ -59,8 +60,8 @@ impl FileTarget {
     /// written wins over one with a `:line` cut off.
     pub(super) fn find(&self, workspace: &Path) -> FoundTarget {
         for (path, line) in self.candidates(workspace) {
-            match std::fs::metadata(&path) {
-                Ok(metadata) if metadata.is_dir() => return FoundTarget::Folder(path),
+            match crate::place::metadata(&path) {
+                Ok(metadata) if metadata.is_dir => return FoundTarget::Folder(path),
                 Ok(_) => return FoundTarget::File { path, line },
                 // The file tab says why it cannot be read.
                 Err(error) if error.kind() == ErrorKind::PermissionDenied => {
@@ -109,7 +110,7 @@ fn split_line(path: &str) -> Option<(&str, u32)> {
 /// path starts in the project. `.` and `..` are resolved without the disk, so
 /// one file has one tab.
 fn resolve(path: &str, workspace: &Path) -> PathBuf {
-    let shell_path = cfg!(target_os = "windows")
+    let shell_path = (cfg!(target_os = "windows") && !remote_path::is_remote(workspace))
         .then(|| windows_shell_path(path))
         .flatten();
     let path = shell_path.as_deref().unwrap_or(path);
@@ -118,10 +119,18 @@ fn resolve(path: &str, workspace: &Path) -> PathBuf {
         .filter(|rest| rest.is_empty() || rest.starts_with(std::path::is_separator))
         .and_then(|rest| {
             let rest = rest.trim_start_matches(std::path::is_separator);
-            Some(sessions::home_directory()?.join(rest))
+            Some(sessions::home_of(workspace)?.join(rest))
         });
+    // An absolute path of pi on another machine is a path there.
+    let full = in_home.unwrap_or_else(|| {
+        if remote_path::is_remote(workspace) && path.starts_with('/') {
+            remote_path::beside(workspace, path)
+        } else {
+            workspace.join(path)
+        }
+    });
     let mut resolved = PathBuf::new();
-    for component in in_home.unwrap_or_else(|| workspace.join(path)).components() {
+    for component in full.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {

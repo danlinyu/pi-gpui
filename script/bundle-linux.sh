@@ -4,7 +4,7 @@
 #     bin/pi-gpui
 #     share/applications/pi-gpui.desktop
 #     share/icons/hicolor/512x512/apps/pi-gpui.png
-#     share/pi-gpui/                   built-in plugins, licenses
+#     share/pi-gpui/                   built-in plugins, licenses, programs for servers
 #   pi-gpui-<version>-linux-<arch>.tar.gz
 # site/install.sh unpacks the tarball into ~/.local and registers the app.
 set -eu
@@ -24,6 +24,7 @@ cp resources/linux/pi-gpui.png "$app/share/icons/hicolor/512x512/apps/pi-gpui.pn
 if [ -d plugins ]; then
     cp -R plugins "$app/share/pi-gpui/plugins"
 fi
+script/copy-host-programs.sh "$app/share/pi-gpui/host"
 cp LICENSE "$app/share/pi-gpui/LICENSE"
 # The bundled JetBrains Mono font is distributed under this license.
 cp assets/fonts/OFL.txt "$app/share/pi-gpui/JetBrainsMono-OFL.txt"
