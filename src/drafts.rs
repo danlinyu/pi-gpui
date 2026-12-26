@@ -34,6 +34,44 @@ pub struct Draft {
     pub attachments: Vec<Attachment>,
 }
 
+impl Draft {
+    /// This draft and `next` below it. A file in `next` gets another label
+    /// when this one has its label already.
+    pub fn followed_by(mut self, next: Draft) -> Draft {
+        if self.text.trim().is_empty() {
+            return next;
+        }
+        if next.text.trim().is_empty() {
+            return self;
+        }
+        let mut text = next.text.to_string();
+        let mut attachments = next.attachments.clone();
+        for index in 0..attachments.len() {
+            let taken = |label: &str| {
+                self.attachments.iter().any(|file| file.label == label)
+                    || attachments
+                        .iter()
+                        .enumerate()
+                        .any(|(other, file)| other != index && file.label == label)
+            };
+            let label = attachments[index].label.clone();
+            if !self.attachments.iter().any(|file| file.label == label) {
+                continue;
+            }
+            let free = (2..)
+                .map(|copy| format!("{label} ({copy})"))
+                .find(|label| !taken(label))
+                .unwrap_or_default();
+            let token = attachments[index].token();
+            attachments[index].label = free;
+            text = text.replacen(&token, &attachments[index].token(), 1);
+        }
+        self.text = format!("{}\n\n{text}", self.text.trim_end()).into();
+        self.attachments.extend(attachments);
+        self
+    }
+}
+
 /// What a draft belongs to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Owner {
@@ -300,6 +338,27 @@ mod tests {
             text: text.to_string().into(),
             attachments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn joined_drafts_keep_every_file() {
+        let with_file = |text: &str, path: &str| Draft {
+            text: text.to_string().into(),
+            attachments: vec![Attachment {
+                label: "Image 1".into(),
+                path: path.into(),
+                kind: crate::attachments::AttachmentKind::Image,
+            }],
+        };
+        let first = with_file("look at [Image 1]", "/a.png");
+        let joined = first
+            .clone()
+            .followed_by(with_file("and [Image 1]", "/b.png"));
+        assert_eq!(joined.text, "look at [Image 1]\n\nand [Image 1 (2)]");
+        assert_eq!(joined.attachments[1].token(), "[Image 1 (2)]");
+        assert_eq!(joined.attachments[1].path, PathBuf::from("/b.png"));
+        assert_eq!(first.clone().followed_by(draft("")), first);
+        assert_eq!(draft(" ").followed_by(first.clone()), first);
     }
 
     fn new_session(project: &str, setup: Option<&'static str>, tab: Option<&str>) -> Owner {

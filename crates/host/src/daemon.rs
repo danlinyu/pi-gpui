@@ -42,7 +42,8 @@ const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 pub struct Limits {
     /// Output kept per pi for an app that is away or behind.
     pub kept_bytes: usize,
-    /// An idle pi nobody is connected to stops after this.
+    /// A new session nobody has said anything in is given up after this. Any
+    /// other pi runs until a person stops it.
     pub idle_pi: Duration,
     /// The daemon ends after this long without a pi and a connection.
     pub idle_daemon: Duration,
@@ -635,8 +636,18 @@ fn hello(daemon: &Daemon) -> Value {
 
 fn list(daemon: &Daemon) -> Value {
     let state = daemon.lock();
-    let pis: Vec<Value> = state.pis.iter().map(|(id, pi)| pi.describe(*id)).collect();
+    let mut pis: Vec<Value> = state.pis.iter().map(|(id, pi)| pi.describe(*id)).collect();
+    drop(state);
+    for pi in &mut pis {
+        pi["saved"] = is_saved(pi["session"].as_str()).into();
+    }
     json!({ "pis": pis })
+}
+
+/// pi writes the file of a session with its first messages. Without one there
+/// is nothing to come back to.
+fn is_saved(session: Option<&str>) -> bool {
+    session.is_some_and(|session| std::path::Path::new(session).exists())
 }
 
 /// Ends the daemon so a newer version can take over. Idle pi processes end
@@ -1037,8 +1048,10 @@ fn stop_pi(daemon: &Daemon, id: u64) {
     });
 }
 
-/// Stops what nobody uses. Sleeps in between, so an idle server wakes this
-/// up twice a minute and nothing else.
+/// Stops new sessions that were left empty, and the daemon when it has
+/// nothing to keep. A pi with a session is never stopped for being idle: it
+/// may wait for a schedule, a timer or the person. Sleeps in between, so an
+/// idle server wakes this up twice a minute and nothing else.
 fn tidy_up(daemon: &Daemon) {
     let limits = daemon.limits;
     let pause = (limits.idle_pi.min(limits.idle_daemon) / 4)
@@ -1054,7 +1067,6 @@ fn tidy_up(daemon: &Daemon) {
                     || (!pi.closed && pi.idle_since.elapsed() < limits.idle_pi)
             });
             for (id, pi) in &state.pis {
-                // Work and open questions are never idle, however long.
                 if pi.ended.is_none()
                     && pi.input.is_some()
                     && pi.shown_by.is_none()
@@ -1062,7 +1074,7 @@ fn tidy_up(daemon: &Daemon) {
                     && pi.questions.is_empty()
                     && pi.idle_since.elapsed() >= limits.idle_pi
                 {
-                    idle.push(*id);
+                    idle.push((*id, pi.session.clone()));
                 }
             }
             let used = !state.connections.is_empty() || !state.pis.is_empty();
@@ -1076,8 +1088,10 @@ fn tidy_up(daemon: &Daemon) {
                 }
             }
         }
-        for id in idle {
-            stop_pi(daemon, id);
+        for (id, session) in idle {
+            if !is_saved(session.as_deref()) {
+                stop_pi(daemon, id);
+            }
         }
     }
 }

@@ -377,8 +377,6 @@ impl ChatView {
     pub(super) fn placeholder_now(&self) -> String {
         if self.composer_answers_dialog() {
             t!("dialog-answer-placeholder")
-        } else if self.shell_mode {
-            t!("chat-shell-placeholder")
         } else {
             composer_placeholder()
         }

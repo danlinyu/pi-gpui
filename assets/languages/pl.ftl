@@ -283,10 +283,25 @@ chat-no-models-match = Brak pasujących modeli
 chat-thinking-level = Myślenie
 chat-change-model = Zmień model
 chat-to-stop = zatrzymaj
+# Next to the keys, like "to stop": the message waits until pi is done.
+chat-to-queue = do kolejki
 chat-steer-the-run = Skoryguj pracę
+chat-queued-header = W kolejce ({ $count })
+# After a run was stopped or failed: nothing is sent by itself until then.
+chat-queue-held = W kolejce ({ $count }), zostaną wysłane po następnej wiadomości
+chat-queue-steer-now = Skieruj teraz
+chat-queue-send-now = Wyślij teraz
+chat-queue-edit = Edytuj wiadomość w kolejce
+chat-queue-remove = Usuń z kolejki
 chat-send = Wyślij
+chat-bash-already-running = Polecenie powłoki już działa. Najpierw naciśnij Esc, aby je zatrzymać.
+chat-bash-cancelled = Polecenie anulowane.
+chat-bash-exit-code = Zakończono z kodem { $code }
+chat-run-shell-command = Uruchom polecenie powłoki
 chat-stop = Zatrzymaj
 chat-compact-context = Skompresuj kontekst
+chat-attach-files = Załącz pliki lub foldery
+chat-attach-prompt = Załącz
 chat-loading-session-history = Wczytywanie historii sesji…
 chat-ready = Gotowe
 chat-empty-hint = Opisz zadanie poniżej. Enter wyśle je do pi.
@@ -931,6 +946,30 @@ remote-folder-placeholder = Folder na tamtym komputerze
 remote-folder-title = Dodaj projekt na { $name }
 # In place of the version in the sidebar; very little room.
 remote-no-pi = brak pi
+
+# The panel of a machine, opened from its row in the sidebar.
+machine-panel-open = Stan, sesje i aktualizacje tego komputera
+# Under a number: how many pi processes there do this.
+machine-panel-working = Pracują
+machine-panel-asking = Czekają na ciebie
+machine-panel-idle = Bezczynne
+machine-panel-system = System
+# Since when the machine is on; the value is one of the three times below.
+machine-panel-uptime = Działa od
+# Busy cores on average over the last minute.
+machine-panel-load = Obciążenie
+machine-panel-load-of = { $load } z { $cores } rdzeni
+machine-panel-memory = Zajęta pamięć
+machine-panel-disk-free = Wolne na dysku
+# An amount of memory or disk, like "8 GB of 16 GB".
+machine-panel-of = { $part } z { $total }
+machine-panel-days = { $days } d { $hours } godz.
+machine-panel-hours = { $hours } godz. { $minutes } min
+machine-panel-minutes = { $minutes } min
+machine-panel-check = Sprawdź aktualizacje
+machine-panel-reload = Wczytaj ponownie pi
+machine-panel-old-helper = Program pomocniczy na tym komputerze pochodzi ze starszej wersji aplikacji. Zostanie zastąpiony, gdy naciśniesz „Wczytaj ponownie pi” i nic nie będzie tu pracować.
+
 remote-not-a-folder = To nie jest folder.
 remote-offline-title = Brak połączenia z { $host }
 remote-chip-offline = { $host }: brak połączenia
@@ -944,6 +983,7 @@ remote-upload-too-big = { $file } jest za duży. Na inny komputer można skopiow
 # Above the message field while the connection is lost.
 remote-chat-offline = Brak połączenia. pi pracuje dalej na { $host }; łączę ponownie…
 remote-chat-sending = Wysyłanie
+remote-chat-cut-off = pi zatrzymał się, gdy nie było połączenia, i nie zdążył skończyć. Powiedz mu, żeby kontynuował.
 
 # $reason is a sentence from below or ssh's own words.
 machine-not-connected = Brak połączenia z { $host }: { $reason }
@@ -972,23 +1012,12 @@ settings-mention-color-green = Zielony
 settings-mention-color-amber = Bursztynowy
 settings-mention-color-purple = Fioletowy
 settings-mention-color-red = Czerwony
-chat-attach-files = Załącz pliki lub foldery
-chat-attach-prompt = Załącz
-chat-bash-already-running = Polecenie powłoki już działa. Najpierw naciśnij Esc, aby je zatrzymać.
-chat-bash-cancelled = Polecenie anulowane.
-chat-bash-exit-code = Zakończono z kodem { $code }
 chat-commands-and-skills = Polecenia i umiejętności (/)
 chat-menu-clone = Klonuj sesję
 chat-menu-copy-last = Kopiuj ostatnią odpowiedź
 chat-menu-export-html = Eksportuj HTML
 chat-menu-session-info = Informacje o sesji
-chat-queue-edit = Edytuj wiadomość w kolejce
 chat-queue-followup = Dodaj do kolejki
-chat-queue-remove = Usuń z kolejki
-chat-queue-send-now = Wyślij teraz
-chat-queue-steer-now = Skieruj teraz
-chat-queued-header = W kolejce ({ $count })
-chat-run-shell-command = Uruchom polecenie powłoki
 chat-shell-mode = Tryb powłoki (!polecenie)
 chat-shell-placeholder = Uruchom polecenie powłoki w tym projekcie…
 chat-steer = Skieruj

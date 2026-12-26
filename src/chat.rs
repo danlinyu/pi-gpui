@@ -49,7 +49,7 @@ actions!(
     chat,
     [
         Submit,
-        SubmitSteer,
+        QueueMessage,
         CancelRun,
         ToggleModelPicker,
         DismissModelPicker,
@@ -111,11 +111,8 @@ const TOOL_OUTPUT_PREVIEW_CHARS: usize = 2_000;
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", Submit, Some(text_input::KEY_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-enter"),
-            SubmitSteer,
-            Some(text_input::KEY_CONTEXT),
-        ),
+        // As in pi's terminal. While pi has nothing to do it stays a new line.
+        KeyBinding::new("alt-enter", QueueMessage, Some(text_input::KEY_CONTEXT)),
         KeyBinding::new("escape", CancelRun, Some(KEY_CONTEXT)),
         KeyBinding::new(
             &crate::keys::binding("cmd-shift-m"),
@@ -307,48 +304,12 @@ struct ModelPicker {
     _filter_subscription: Subscription,
 }
 
-struct QueuedPrompt {
-    id: u64,
-    text: String,
-}
-
 struct PendingRestore {
     row: usize,
     checkpoint: crate::checkpoints::Checkpoint,
     /// `None` while the diff summary is being computed off-thread.
     diff: Option<Result<crate::checkpoints::CheckpointDiff, String>>,
     restoring: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ShellCommand<'a> {
-    command: &'a str,
-    exclude_from_context: bool,
-}
-
-fn parse_shell_command(message: &str, shell_mode: bool) -> Option<ShellCommand<'_>> {
-    let trimmed = message.trim();
-    if let Some(rest) = trimmed.strip_prefix("!!") {
-        let command = rest.trim();
-        return (!command.is_empty()).then_some(ShellCommand {
-            command,
-            exclude_from_context: true,
-        });
-    }
-    if let Some(rest) = trimmed.strip_prefix('!') {
-        let command = rest.trim();
-        return (!command.is_empty()).then_some(ShellCommand {
-            command,
-            exclude_from_context: false,
-        });
-    }
-    if shell_mode && !trimmed.is_empty() {
-        return Some(ShellCommand {
-            command: trimmed,
-            exclude_from_context: false,
-        });
-    }
-    None
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -460,6 +421,72 @@ pub enum ChatEvent {
     FileMissing(PathBuf),
     /// A run finished or pi is waiting on user input (desktop notification when unfocused).
     Notify { body: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShellCommand<'a> {
+    command: &'a str,
+    exclude_from_context: bool,
+}
+
+/// `!command` and `!!command`, as in pi's terminal: the second one keeps the
+/// command and its output from the model.
+fn parse_shell_command(message: &str) -> Option<ShellCommand<'_>> {
+    let rest = message.trim().strip_prefix('!')?;
+    let (command, exclude_from_context) = match rest.strip_prefix('!') {
+        Some(rest) => (rest.trim(), true),
+        None => (rest.trim(), false),
+    };
+    (!command.is_empty()).then_some(ShellCommand {
+        command,
+        exclude_from_context,
+    })
+}
+
+/// A message that waits until pi is done.
+struct QueuedMessage {
+    id: u64,
+    /// As it was in the message field, to edit it again.
+    draft: drafts::Draft,
+    /// The same with paths in place of the chips.
+    text: String,
+}
+
+/// Where a message on its way to pi comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Composer,
+    /// `steer`: the person sent it now instead of letting it wait.
+    Queue {
+        id: u64,
+        steer: bool,
+    },
+}
+
+/// A `!command` that runs now.
+struct RunningBash {
+    /// Of the request; its output events carry it too.
+    id: String,
+    row: usize,
+    /// The end of what it has printed so far.
+    output: String,
+}
+
+impl RunningBash {
+    /// As much as pi keeps of the output of a command.
+    const KEPT_BYTES: usize = 50 * 1024;
+
+    fn append(&mut self, text: &str) {
+        self.output.push_str(text);
+        // Cut now and then, not for every chunk.
+        if self.output.len() > 2 * Self::KEPT_BYTES {
+            let mut start = self.output.len() - Self::KEPT_BYTES;
+            while !self.output.is_char_boundary(start) {
+                start += 1;
+            }
+            self.output.drain(..start);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -783,6 +810,8 @@ pub struct ChatView {
     /// The connection to the machine of this session is gone, and why; pi
     /// there goes on working.
     offline: Option<String>,
+    /// This pi continues one that ended while nobody was connected.
+    continues_after_gap: bool,
     /// pi may be in the middle of its work when this window comes to it:
     /// what it says waits for the history in `held`.
     catching_up: bool,
@@ -860,24 +889,23 @@ pub struct ChatView {
     running: bool,
     /// When the current agent run started (shown as elapsed time in Mission Control).
     run_started_at: Option<Instant>,
-    /// Follow-up prompts queued while pi is busy, dispatched automatically when
-    /// the current run settles (unless stopped with Esc).
-    queued_prompts: Vec<QueuedPrompt>,
-    next_queue_id: u64,
-    /// Composer sends plain text directly to `pi`'s `bash` RPC command.
-    shell_mode: bool,
     /// Guardrail mode enforced by `extensions/pi-gpui-bridge.ts` (`Auto`, `Ask`, `Plan`).
     execution_mode: ExecutionMode,
     /// True when the mode changed mid-run and should sync as soon as pi settles.
     pending_mode_sync: bool,
-    /// Active manual `!command` request id and its `Row::Tool` index.
-    running_bash: Option<(String, usize)>,
-    /// Set when a manual `!command` completes so the hub refreshes diff/files.
-    bash_settled: bool,
     /// Anonymous git checkpoints captured right before user turns (row index -> snapshot).
     checkpoints: HashMap<usize, crate::checkpoints::Checkpoint>,
     /// Inline confirmation banner shown before restoring files to a checkpoint.
     pending_restore: Option<PendingRestore>,
+    /// Sent one by one, each when pi is done with the one before.
+    queue: Vec<QueuedMessage>,
+    last_queued: u64,
+    /// The last run was stopped or failed: the queue waits for the next one
+    /// the person starts.
+    queue_held: bool,
+    running_bash: Option<RunningBash>,
+    /// Set when a manual `!command` completes so the hub refreshes diff/files.
+    bash_settled: bool,
     rows: Vec<Row>,
     list_state: ListState,
     active_assistant: Option<usize>,
@@ -901,6 +929,8 @@ pub struct ChatView {
     selection: Entity<TextSelection>,
     _selection_subscriptions: [Subscription; 2],
     _attach_task: Task<()>,
+    /// Files were picked: the cursor goes back to the message field.
+    focus_composer: bool,
     animation: AnimationTicker,
     /// The extension dialog pi is waiting on.
     dialog: Option<dialog::PendingDialog>,
@@ -1042,6 +1072,7 @@ impl ChatView {
             connection: Connection::Failed(String::new()),
             loading_history: false,
             offline: None,
+            continues_after_gap: false,
             catching_up: false,
             held: Vec::new(),
             preparing: false,
@@ -1089,15 +1120,15 @@ impl ChatView {
             picker_closed_at: None,
             running: false,
             run_started_at: None,
-            queued_prompts: Vec::new(),
-            next_queue_id: 0,
-            shell_mode: false,
             execution_mode: ExecutionMode::Auto,
             pending_mode_sync: false,
-            running_bash: None,
-            bash_settled: false,
             checkpoints: HashMap::new(),
             pending_restore: None,
+            queue: Vec::new(),
+            last_queued: 0,
+            queue_held: false,
+            running_bash: None,
+            bash_settled: false,
             rows: Vec::new(),
             list_state: ListState::new(0, ListAlignment::Bottom, px(LIST_OVERDRAW)),
             active_assistant: None,
@@ -1117,6 +1148,7 @@ impl ChatView {
             selection,
             _selection_subscriptions: selection_subscriptions,
             _attach_task: Task::ready(()),
+            focus_composer: false,
             animation: AnimationTicker::default(),
             dialog: None,
             focus_dialog: false,
@@ -1421,7 +1453,7 @@ impl ChatView {
     }
 
     pub fn queued_count(&self) -> usize {
-        self.queued_prompts.len()
+        self.queue.len()
     }
 
     pub fn run_elapsed(&self) -> Option<Duration> {
@@ -1471,6 +1503,7 @@ impl ChatView {
         self.close_dialog(dialog::DialogState::Closed, &mut Vec::new(), cx);
         self.queued_dialog_answer = None;
         self.focused_view = None;
+        self.queue_held = true;
         self.running = false;
         self.run_started_at = None;
         self.pending_prompt = false;
@@ -1603,17 +1636,6 @@ impl ChatView {
     }
 
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
-        self.submit_composer(false, window, cx);
-    }
-
-    fn submit_steer(&mut self, _: &SubmitSteer, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer.read(cx).is_ime_composing_or_just_committed() {
-            return;
-        }
-        self.submit_composer(true, window, cx);
-    }
-
-    fn submit_composer(&mut self, force_steer: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_some() {
             let text = self.composer.read(cx).submit_text();
             if self.submit_to_dialog(&text, cx) {
@@ -1637,9 +1659,7 @@ impl ChatView {
         if self.compacting || self.navigating.is_some() {
             return;
         }
-        if !self.shell_mode
-            && let Some((name, arguments)) = slash::parse(message)
-        {
+        if let Some((name, arguments)) = slash::parse(message) {
             let (name, arguments) = (name.to_string(), arguments.to_string());
             if self.run_builtin(&name, &arguments, window, cx) {
                 self.composer.update(cx, |composer, cx| composer.clear(cx));
@@ -1647,7 +1667,7 @@ impl ChatView {
                 return;
             }
         }
-        if let Some(shell) = parse_shell_command(message, self.shell_mode) {
+        if let Some(shell) = parse_shell_command(message) {
             if self.run_shell_command(shell.command, shell.exclude_from_context, cx) {
                 self.history_index = None;
                 self.history_recalled = None;
@@ -1657,43 +1677,122 @@ impl ChatView {
             return;
         }
 
-        if (self.running || self.pending_prompt) && !force_steer {
-            self.enqueue_prompt(message.to_string());
-            self.history_index = None;
-            self.history_recalled = None;
-            self.composer.update(cx, |composer, cx| composer.clear(cx));
-            cx.notify();
+        let text = text.clone();
+        let files = self.composer.read(cx).draft().attachments;
+        self.deliver(text, files, Origin::Composer, cx);
+    }
+
+    /// ⌥↩: the message waits until pi is done. Enter still steers the run.
+    fn queue_message(&mut self, _: &QueueMessage, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.read(cx);
+        if composer.is_ime_composing_or_just_committed() {
             return;
         }
-
-        if remote_path::is_remote(&self.workspace) {
-            self.prepare_message(force_steer, cx);
+        let text = composer.submit_text();
+        let message = text.trim();
+        // Nothing to wait for: a new line, as before.
+        if !self.running || self.dialog.is_some() || message.is_empty() {
+            cx.propagate();
             return;
         }
-
-        if self.send_prompt(message, force_steer, cx) {
-            self.composer.update(cx, |composer, cx| composer.clear(cx));
+        // The app and the shell do these right away, pi does not see them.
+        let builtin = slash::parse(message).is_some_and(|(name, _)| {
+            slash::builtin()
+                .iter()
+                .any(|command| command.name.as_ref() == name)
+        });
+        if builtin || parse_shell_command(message).is_some() {
+            self.submit(&Submit, window, cx);
+            return;
         }
+        let draft = composer.draft();
+        self.last_queued += 1;
+        self.queue.push(QueuedMessage {
+            id: self.last_queued,
+            draft,
+            text,
+        });
+        self.history_index = None;
+        self.history_recalled = None;
+        self.composer.update(cx, |composer, cx| composer.clear(cx));
+        self.save_draft(cx);
         cx.notify();
     }
 
-    /// For a pi on another machine: copies the attachments there and reads
-    /// the skills from there, then sends.
-    fn prepare_message(&mut self, steer: bool, cx: &mut Context<Self>) {
+    /// Sends the next message of the queue once pi has nothing else to do.
+    fn send_queued(&mut self, cx: &mut Context<Self>) {
+        let ready = matches!(self.connection, Connection::Ready(_))
+            && self.offline.is_none()
+            && !self.is_running()
+            && !self.queue_held
+            && !self.loading_history
+            && !self.compacting
+            && !self.preparing
+            && self.navigating.is_none()
+            && self.jumping.is_none()
+            && self.forking.is_none();
+        if ready && let Some(next) = self.queue.first() {
+            self.send_from_queue(next.id, false, cx);
+        }
+    }
+
+    fn send_from_queue(&mut self, id: u64, steer: bool, cx: &mut Context<Self>) {
+        let ready = matches!(self.connection, Connection::Ready(_)) && !self.compacting;
+        if let Some(message) = self.queue.iter().find(|message| message.id == id)
+            && ready
+        {
+            let (text, files) = (message.text.clone(), message.draft.attachments.clone());
+            self.deliver(text, files, Origin::Queue { id, steer }, cx);
+        }
+    }
+
+    /// Puts a waiting message back into the message field, before what is
+    /// there.
+    fn edit_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(position) = self.queue.iter().position(|message| message.id == id) else {
+            return;
+        };
+        let message = self.queue.remove(position);
+        self.composer.update(cx, |composer, cx| {
+            let draft = message.draft.followed_by(composer.draft());
+            composer.set_draft(draft, cx)
+        });
+        window.focus(&self.composer_focus_handle(cx));
+        self.save_draft(cx);
+        cx.notify();
+    }
+
+    fn remove_queued(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.queue.retain(|message| message.id != id);
+        self.save_draft(cx);
+        cx.notify();
+    }
+
+    /// Sends a message with its files. For a pi on another machine it first
+    /// copies the files there and reads the skills from there.
+    fn deliver(
+        &mut self,
+        text: String,
+        files: Vec<attachments::Attachment>,
+        origin: Origin,
+        cx: &mut Context<Self>,
+    ) {
+        let message = text.trim();
+        let Some(host) = remote_path::host(&self.workspace).map(str::to_string) else {
+            // Skills named in the message come with their instructions; the
+            // row holds the message as pi will keep it.
+            let (sent, kept) = slash::with_skills(message, &self.slash_commands);
+            let images = attachments::image_paths_in(message)
+                .into_iter()
+                .map(Picture::File)
+                .collect();
+            self.send_message(sent, kept, images, origin, cx);
+            return;
+        };
         if self.preparing {
             return;
         }
-        let Some(host) = remote_path::host(&self.workspace).map(str::to_string) else {
-            return;
-        };
-        let composer = self.composer.read(cx);
-        let before = composer.submit_text();
-        let files: Vec<PathBuf> = composer
-            .draft()
-            .attachments
-            .iter()
-            .map(|attachment| attachment.path.clone())
-            .collect();
+        let files: Vec<PathBuf> = files.into_iter().map(|file| file.path).collect();
         let images: Vec<Picture> = files
             .iter()
             .filter(|path| attachments::is_image(path))
@@ -1703,7 +1802,7 @@ impl ChatView {
         let commands = self.slash_commands.clone();
         self.preparing = true;
         let prepare = cx.background_spawn({
-            let mut message = before.trim().to_string();
+            let mut message = message.to_string();
             async move {
                 for file in files {
                     let there = attachments::upload(&host, &file)?;
@@ -1716,15 +1815,20 @@ impl ChatView {
             let prepared = prepare.await;
             this.update(cx, |this, cx| {
                 this.preparing = false;
-                match prepared {
+                let still_wanted = match origin {
                     // Edited meanwhile: the person decides again.
-                    Ok(_) if this.composer.read(cx).submit_text() != before => {}
-                    Ok((sent, kept)) => {
-                        if this.send_message(sent, kept, images, steer, cx) {
-                            this.composer.update(cx, |composer, cx| composer.clear(cx));
-                        }
+                    Origin::Composer => this.composer.read(cx).submit_text() == text,
+                    // Taken out of the queue, or pi has other work by now.
+                    Origin::Queue { id, steer } => {
+                        this.queue.iter().any(|message| message.id == id)
+                            && (steer || !this.is_running())
                     }
+                };
+                match prepared {
+                    Ok(_) if !still_wanted => {}
+                    Ok((sent, kept)) => this.send_message(sent, kept, images, origin, cx),
                     Err(error) => {
+                        this.queue_held |= origin != Origin::Composer;
                         let previous_len = this.rows.len();
                         this.push_notice(Tone::Error, error);
                         this.sync_list(previous_len, Vec::new());
@@ -1737,26 +1841,15 @@ impl ChatView {
         cx.notify();
     }
 
-    fn send_prompt(&mut self, message: &str, steer: bool, cx: &mut Context<Self>) -> bool {
-        // Skills named in the message come with their instructions; the
-        // row holds the message as pi will keep it.
-        let (sent, kept) = slash::with_skills(message, &self.slash_commands);
-        let images = attachments::image_paths_in(message)
-            .into_iter()
-            .map(Picture::File)
-            .collect();
-        self.send_message(sent, kept, images, steer, cx)
-    }
-
     fn send_message(
         &mut self,
         sent: String,
         kept: String,
         images: Vec<Picture>,
-        steer: bool,
+        origin: Origin,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let steering = steer && self.running;
+    ) {
+        let steering = self.running;
         let mut command = json!({ "type": "prompt", "message": sent });
         if steering {
             command["streamingBehavior"] = json!("steer");
@@ -1774,72 +1867,27 @@ impl ChatView {
                 });
                 self.capture_checkpoint(user_row_index, cx);
                 self.pending_prompt = true;
-                self.history_index = None;
-                self.history_recalled = None;
+                match origin {
+                    Origin::Composer => {
+                        self.history_index = None;
+                        self.history_recalled = None;
+                        self.composer.update(cx, |composer, cx| composer.clear(cx));
+                    }
+                    Origin::Queue { id, .. } => {
+                        self.queue.retain(|message| message.id != id);
+                        self.save_draft(cx);
+                    }
+                }
                 // Sending is an explicit "show me the latest": re-enter follow mode.
                 self.list_state.reset(self.rows.len());
                 cx.emit(ChatEvent::Changed);
-                true
             }
             Err(error) => {
+                self.queue_held |= origin != Origin::Composer;
                 self.push_notice(Tone::Error, error);
                 self.sync_list(previous_len, Vec::new());
-                false
             }
         }
-    }
-
-    fn enqueue_prompt(&mut self, text: String) {
-        self.next_queue_id += 1;
-        self.queued_prompts.push(QueuedPrompt {
-            id: self.next_queue_id,
-            text,
-        });
-    }
-
-    fn steer_queued_prompt(&mut self, id: u64, cx: &mut Context<Self>) {
-        if !matches!(self.connection, Connection::Ready(_)) {
-            return;
-        }
-        let Some(position) = self.queued_prompts.iter().position(|item| item.id == id) else {
-            return;
-        };
-        let item = self.queued_prompts.remove(position);
-        if !self.send_prompt(&item.text, true, cx) {
-            self.queued_prompts.insert(position, item);
-        }
-        cx.notify();
-    }
-
-    fn edit_queued_prompt(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(position) = self.queued_prompts.iter().position(|item| item.id == id) else {
-            return;
-        };
-        let item = self.queued_prompts.remove(position);
-        self.composer.update(cx, |composer, cx| {
-            let existing = composer.text();
-            if existing.trim().is_empty() {
-                composer.set_text(item.text, cx);
-            } else {
-                composer.set_text(format!("{}\n\n{existing}", item.text), cx);
-            }
-        });
-        window.focus(&self.composer_focus_handle(cx));
-        cx.notify();
-    }
-
-    fn remove_queued_prompt(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.queued_prompts.retain(|item| item.id != id);
-        cx.notify();
-    }
-
-    fn toggle_shell_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shell_mode = !self.shell_mode;
-        let placeholder = self.placeholder_now();
-        self.composer
-            .update(cx, |composer, cx| composer.set_placeholder(placeholder, cx));
-        window.focus(&self.composer_focus_handle(cx));
-        cx.notify();
     }
 
     fn cycle_execution_mode(&mut self, cx: &mut Context<Self>) {
@@ -1882,11 +1930,10 @@ impl ChatView {
         match self.send(rpc) {
             Ok(id) => {
                 let row_index = self.rows.len();
-                let args = json!({ "command": command });
                 self.rows.push(Row::Tool {
                     name: "bash (manual)".to_string(),
-                    detail: tool_detail(&args),
-                    call: ToolCall::new("bash", &args),
+                    detail: tool_detail(&json!({ "command": command })),
+                    call: ToolCall::new("bash", &json!({ "command": command })),
                     file: None,
                     status: ToolStatus::Running,
                     output: String::new(),
@@ -1899,7 +1946,11 @@ impl ChatView {
                     },
                     links: Vec::new(),
                 });
-                self.running_bash = Some((id, row_index));
+                self.running_bash = Some(RunningBash {
+                    id,
+                    row: row_index,
+                    output: String::new(),
+                });
                 self.list_state.reset(self.rows.len());
                 cx.emit(ChatEvent::Changed);
                 true
@@ -1988,6 +2039,7 @@ impl ChatView {
                 } => self.on_process_exited(status, stderr_tail, &mut changed, cx),
                 JsonlMessage::Link(LinkChange::Lost(reason)) => self.offline = Some(reason),
                 JsonlMessage::Link(LinkChange::Back) => self.offline = None,
+                JsonlMessage::Link(LinkChange::Gone) => self.come_back(&mut changed, cx),
                 JsonlMessage::Link(LinkChange::Missed) => {
                     self.offline = None;
                     self.reload_transcript(cx);
@@ -2034,6 +2086,7 @@ impl ChatView {
                 body: t!("notify-run-finished"),
             });
         }
+        self.send_queued(cx);
         cx.notify();
     }
 
@@ -2127,6 +2180,11 @@ impl ChatView {
                 self.running = false;
                 self.run_started_at = None;
                 self.pending_prompt = false;
+                let failed = self.rows.iter().rev().find_map(|row| match row {
+                    Row::Assistant { error, .. } => Some(error.is_some()),
+                    _ => None,
+                });
+                self.queue_held = record["aborted"].as_bool() == Some(true) || failed == Some(true);
                 self.close_dialog(dialog::DialogState::Closed, changed, cx);
                 self.queued_dialog_answer = None;
                 self.finish_streaming(changed);
@@ -2137,13 +2195,6 @@ impl ChatView {
                 let aborted = record["aborted"].as_bool() == Some(true);
                 if aborted {
                     self.push_notice(Tone::Warning, t!("chat-run-stopped"));
-                } else if !self.queued_prompts.is_empty()
-                    && matches!(self.connection, Connection::Ready(_))
-                {
-                    let next = self.queued_prompts.remove(0);
-                    if !self.send_prompt(&next.text, false, cx) {
-                        self.queued_prompts.insert(0, next);
-                    }
                 }
             }
             "message_start" if record["message"]["role"] == "assistant" => {
@@ -2208,6 +2259,17 @@ impl ChatView {
                     self.plugins.update(cx, |registry, cx| {
                         registry.tool_started(tool, call_id, &record["args"], &context, cx)
                     });
+                }
+            }
+            "bash_execution_update" => {
+                if let Some(bash) = &mut self.running_bash
+                    && record["id"].as_str() == Some(bash.id.as_str())
+                    && let Some(Row::Tool { output, log, .. }) = self.rows.get_mut(bash.row)
+                {
+                    bash.append(record["delta"].as_str().unwrap_or_default());
+                    *output = tail_lines(&bash.output);
+                    log.text = Arc::from(bash.output.as_str());
+                    changed.push(bash.row);
                 }
             }
             "tool_execution_update" | "tool_execution_end" => {
@@ -2372,9 +2434,9 @@ impl ChatView {
                 let matches_id = self
                     .running_bash
                     .as_ref()
-                    .is_some_and(|(id, _)| record["id"].as_str().is_none_or(|rid| rid == id));
+                    .is_some_and(|bash| record["id"].as_str().is_none_or(|id| id == bash.id));
                 matches_id
-                    .then(|| self.running_bash.take().map(|(_, index)| index))
+                    .then(|| self.running_bash.take().map(|bash| bash.row))
                     .flatten()
             })
             .flatten();
@@ -2447,6 +2509,9 @@ impl ChatView {
                 let (mut rows, tool_rows) = history_rows(messages, &rules, &self.workspace);
                 rows.append(&mut self.rows);
                 self.rows = rows;
+                if std::mem::take(&mut self.continues_after_gap) && was_cut_off(messages) {
+                    self.push_notice(Tone::Warning, t!("remote-chat-cut-off"));
+                }
                 if std::mem::take(&mut self.catching_up) {
                     self.tool_rows = tool_rows;
                     self.apply_held(messages, cx);
@@ -2611,7 +2676,9 @@ impl ChatView {
                         tail_lines(text)
                     };
                     log.text = Arc::from(text);
-                    log.file = data["fullOutputPath"].as_str().map(PathBuf::from);
+                    log.file = data["fullOutputPath"]
+                        .as_str()
+                        .map(|file| remote_path::beside(&self.workspace, file));
                     log.duration_ms = log.started.map(|s| s.elapsed().as_millis() as u64);
                     if self
                         .log_viewer
@@ -2621,6 +2688,10 @@ impl ChatView {
                         self.log_finished = Some(index);
                     }
                     changed.push(index);
+                } else if !self.loading_history {
+                    // The transcript was read again while the command ran:
+                    // its row is in the session now.
+                    self.reload_transcript(cx);
                 }
                 self.bash_settled = true;
             }
@@ -2755,11 +2826,7 @@ impl ChatView {
     /// text, and the commands it matches: any command at the start of the
     /// message, skills anywhere after.
     fn slash_typed(&self, cx: &App) -> Option<(std::ops::Range<usize>, Vec<usize>)> {
-        if self.shell_mode
-            || self.tree.is_some()
-            || self.model_picker.is_some()
-            || self.history_index.is_some()
-        {
+        if self.tree.is_some() || self.model_picker.is_some() || self.history_index.is_some() {
             return None;
         }
         let composer = self.composer.read(cx);
@@ -2960,7 +3027,15 @@ impl ChatView {
             drafts::remove(&self.draft_owner, cx);
             self.draft_owner = drafts::Owner::Session(file);
         }
-        drafts::set(&self.draft_owner, self.composer.read(cx).draft(), cx);
+        // Messages that wait are only here, so they are kept like a draft.
+        let draft = self
+            .queue
+            .iter()
+            .rev()
+            .fold(self.composer.read(cx).draft(), |rest, message| {
+                message.draft.clone().followed_by(rest)
+            });
+        drafts::set(&self.draft_owner, draft, cx);
     }
 
     fn is_unsent_session(&self) -> bool {
@@ -3207,65 +3282,76 @@ impl ChatView {
 
     /// Sends a prompt immediately if idle, or queues it as a follow-up if busy.
     pub fn send_or_queue_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
-        let message = prompt.trim();
-        if message.is_empty() || !matches!(self.connection, Connection::Ready(_)) {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
             return;
         }
-        if self.running || self.pending_prompt {
-            self.enqueue_prompt(message.to_string());
-        } else {
-            self.send_prompt(message, false, cx);
-        }
+        self.last_queued += 1;
+        let id = self.last_queued;
+        let text = trimmed.to_string();
+        self.queue.push(QueuedMessage {
+            id,
+            draft: drafts::Draft {
+                text: text.clone().into(),
+                attachments: Vec::new(),
+            },
+            text,
+        });
+        self.queue_held = false;
+        self.save_draft(cx);
+        self.send_queued(cx);
         cx.notify();
     }
 
     pub fn toggle_shell_mode_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_shell_mode(window, cx);
-    }
-
-    fn prompt_attach_files(&mut self, cx: &mut Context<Self>) {
-        self.prompt_attach(false, cx);
-    }
-
-    fn prompt_attach(&mut self, directories_only: bool, cx: &mut Context<Self>) {
-        let options = attach_prompt_options(
-            cx.can_select_mixed_files_and_dirs(),
-            directories_only,
-            t!("chat-attach-prompt"),
-        );
-        let paths = cx.prompt_for_paths(options);
-        self._attach_task = cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
-                this.update(cx, |this, cx| {
-                    this.composer
-                        .update(cx, |composer, cx| composer.attach_paths(&paths, cx));
-                    cx.notify();
-                })
-                .ok();
+        self.composer.update(cx, |composer, cx| {
+            let text = composer.text();
+            if let Some(rest) = text.strip_prefix('!') {
+                composer.set_text(rest.to_string(), cx);
+            } else {
+                composer.set_text(format!("!{text}"), cx);
             }
         });
-    }
-
-    fn open_slash_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shell_mode {
-            self.shell_mode = false;
-            let placeholder = self.placeholder_now();
-            self.composer
-                .update(cx, |composer, cx| composer.set_placeholder(placeholder, cx));
-        }
-        self.slash_dismissed = None;
-        if self.slash_matches(cx).is_empty() {
-            self.composer.update(cx, |composer, cx| {
-                let text = composer.text();
-                if text.trim().is_empty() {
-                    composer.set_text("/".to_string(), cx);
-                } else {
-                    composer.insert_text("/", false, true, cx);
-                }
-            });
-        }
         window.focus(&self.composer_focus_handle(cx));
         cx.notify();
+    }
+
+    /// The "+" of the message field: files to attach, or only folders.
+    fn prompt_attach(&mut self, directories_only: bool, cx: &mut Context<Self>) {
+        let prompt = t!("chat-attach-prompt");
+        #[cfg(target_os = "macos")]
+        let picker = crate::platform::pick_paths(prompt, !directories_only);
+        #[cfg(not(target_os = "macos"))]
+        let picker = {
+            let paths = cx.prompt_for_paths(attach_prompt_options(directories_only, prompt));
+            async move {
+                match paths.await {
+                    Ok(Ok(paths)) => Ok(paths),
+                    Ok(Err(error)) => Err(error.to_string()),
+                    Err(_) => Ok(None),
+                }
+            }
+        };
+        self._attach_task = cx.spawn(async move |this, cx| {
+            let picked = picker.await;
+            this.update(cx, |this, cx| {
+                match picked {
+                    Ok(Some(paths)) => {
+                        this.composer
+                            .update(cx, |composer, cx| composer.attach_paths(&paths, cx));
+                        this.focus_composer = true;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let previous_len = this.rows.len();
+                        this.push_notice(Tone::Error, t!("hub-picker-failed", error = error));
+                        this.sync_list(previous_len, Vec::new());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     /// ⌘⇧C and the composer button: `/compact` without instructions.
@@ -3359,6 +3445,7 @@ impl ChatView {
     /// Reloads the transcript after pi moved to another point or session.
     fn reload_transcript(&mut self, cx: &mut Context<Self>) {
         self.log_viewer = None;
+        self.running_bash = None;
         self.rows.clear();
         self.checkpoints.clear();
         self.pending_restore = None;
@@ -4093,7 +4180,7 @@ impl ChatView {
         self.running = false;
         self.run_started_at = None;
         self.pending_prompt = false;
-        if let Some((_, index)) = self.running_bash.take()
+        if let Some(RunningBash { row: index, .. }) = self.running_bash.take()
             && let Some(Row::Tool { status, .. }) = self.rows.get_mut(index)
         {
             *status = ToolStatus::Failed;
@@ -4123,6 +4210,27 @@ impl ChatView {
         self.offline = None;
         self.connection = Connection::Exited(text.clone());
         self.push_notice(Tone::Error, text);
+    }
+
+    /// The connection is back and pi has ended meanwhile, mostly because it
+    /// had nothing to do for long. The session is on the machine: go on with
+    /// a new pi instead of asking the person to.
+    fn come_back(&mut self, changed: &mut Vec<usize>, cx: &mut Context<Self>) {
+        if self.pending_prompt {
+            // A message that never arrived must not vanish with the restart.
+            self.on_process_exited(None, t!("machine-pi-gone"), changed, cx);
+            return;
+        }
+        // Not from here: the restart ends the task this runs in.
+        cx.spawn(async move |this, cx| {
+            this.update(cx, |this, cx| {
+                this.restart(this.installation.clone(), cx);
+                this.continues_after_gap = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn push_notice(&mut self, tone: Tone, text: String) {
@@ -5501,88 +5609,81 @@ impl ChatView {
             )
     }
 
-    fn render_queued_prompts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.queued_prompts.is_empty() {
+    /// The messages that wait, above the message field.
+    fn render_queue(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.queue.is_empty() {
             return None;
         }
         let colors = cx.theme().colors.clone();
         let ready = matches!(self.connection, Connection::Ready(_));
-        let count = self.queued_prompts.len();
-        let items = self.queued_prompts.iter().map(|item| {
-            let id = item.id;
-            let preview = sessions::one_line(&attachments::display_text(&item.text), 120);
-            let send_tooltip = if self.running {
-                t!("chat-queue-steer-now")
-            } else {
-                t!("chat-queue-send-now")
-            };
+        let title = if self.queue_held && !self.is_running() {
+            t!("chat-queue-held", count = self.queue.len())
+        } else {
+            t!("chat-queued-header", count = self.queue.len())
+        };
+        let send = if self.running {
+            t!("chat-queue-steer-now")
+        } else {
+            t!("chat-queue-send-now")
+        };
+        let button = |name: &str, id: u64, icon: IconName, tooltip: String| {
+            IconButton::new(ElementId::Name(format!("queue-{name}:{id}").into()), icon)
+                .size(ButtonSize::Compact)
+                .icon_size(IconSize::XSmall)
+                .tooltip(Tooltip::text(tooltip))
+        };
+        let rows = self.queue.iter().map(|message| {
+            let id = message.id;
             h_flex()
-                .id(ElementId::Name(format!("queued-prompt:{id}").into()))
-                .gap(px(6.))
-                .px(px(8.))
-                .py(px(4.))
+                .gap(px(4.))
+                .pl(px(8.))
+                .pr(px(4.))
+                .py(px(3.))
                 .rounded(px(5.))
                 .bg(colors.element_background)
                 .child(
                     div().flex_1().min_w(px(0.)).child(
-                        Label::new(preview)
+                        Label::new(sessions::one_line(&message.draft.text, 200))
                             .size(LabelSize::Small)
-                            .color(Color::Default)
                             .truncate(),
                     ),
                 )
                 .child(
-                    IconButton::new(
-                        ElementId::Name(format!("queued-steer:{id}").into()),
-                        IconName::ArrowUp,
-                    )
-                    .size(ButtonSize::Compact)
-                    .icon_size(IconSize::XSmall)
-                    .disabled(!ready)
-                    .tooltip(Tooltip::text(send_tooltip))
-                    .on_click(cx.listener(move |this, _, _, cx| this.steer_queued_prompt(id, cx))),
+                    button("send", id, IconName::ArrowUp, send.clone())
+                        .disabled(!ready || self.preparing)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.send_from_queue(id, true, cx)),
+                        ),
                 )
                 .child(
-                    IconButton::new(
-                        ElementId::Name(format!("queued-edit:{id}").into()),
-                        IconName::Pencil,
-                    )
-                    .size(ButtonSize::Compact)
-                    .icon_size(IconSize::XSmall)
-                    .tooltip(Tooltip::text(t!("chat-queue-edit")))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_queued_prompt(id, window, cx)
-                    })),
+                    button("edit", id, IconName::Pencil, t!("chat-queue-edit")).on_click(
+                        cx.listener(move |this, _, window, cx| this.edit_queued(id, window, cx)),
+                    ),
                 )
                 .child(
-                    IconButton::new(
-                        ElementId::Name(format!("queued-remove:{id}").into()),
-                        IconName::Close,
-                    )
-                    .size(ButtonSize::Compact)
-                    .icon_size(IconSize::XSmall)
-                    .tooltip(Tooltip::text(t!("chat-queue-remove")))
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_queued_prompt(id, cx))),
+                    button("remove", id, IconName::Close, t!("chat-queue-remove"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, cx))),
                 )
         });
         Some(
             v_flex()
+                .id("message-queue")
                 .w_full()
+                .max_h(ui_px(180., cx))
+                .overflow_y_scroll()
                 .gap(px(4.))
                 .p(px(6.))
                 .rounded(px(8.))
                 .border_1()
-                .border_color(colors.border)
-                .bg(colors.elevated_surface_background)
+                .border_color(colors.border_variant)
                 .child(
-                    h_flex().gap(px(6.)).px(px(2.)).child(
-                        Label::new(t!("chat-queued-header", count = count))
+                    div().px(px(2.)).child(
+                        Label::new(title)
                             .size(LabelSize::XSmall)
-                            .weight(FontWeight::MEDIUM)
                             .color(Color::Muted),
                     ),
                 )
-                .children(items)
+                .children(rows)
                 .into_any_element(),
         )
     }
@@ -5592,11 +5693,8 @@ impl ChatView {
         let ready = matches!(self.connection, Connection::Ready(_));
         let composer_focus = self.composer.read(cx).focus_handle(cx);
         let focused = composer_focus.is_focused(window);
-        let slash_matches = if self.shell_mode {
-            Vec::new()
-        } else {
-            self.slash_matches(cx)
-        };
+        let slash_matches = self.slash_matches(cx);
+        let restore_banner = self.render_restore_banner(cx);
         let slash_menu =
             (!slash_matches.is_empty()).then(|| self.render_slash_menu(&slash_matches, cx));
         let mention_menu = if slash_menu.is_none() {
@@ -5615,10 +5713,8 @@ impl ChatView {
         });
         let text_now = self.composer.read(cx).text();
         let has_text = !text_now.trim().is_empty();
-        let is_shell_input = parse_shell_command(&text_now, self.shell_mode).is_some();
+        let is_shell_input = parse_shell_command(&text_now).is_some();
         let stoppable = self.running || self.running_bash.is_some();
-        let queued_strip = self.render_queued_prompts(cx);
-        let restore_banner = self.render_restore_banner(cx);
 
         // Fixed height, so the list does not jump when activity appears.
         let activity_line = h_flex()
@@ -5628,8 +5724,22 @@ impl ChatView {
                 this.child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
                     .child(LoadingLabel::new(activity).size(LabelSize::Small))
             })
+            .when(stoppable, |this| this.child(div().flex_1()))
+            .when(self.running && has_text && !is_shell_input, |this| {
+                this.child(
+                    h_flex()
+                        .gap(px(4.))
+                        .mr(px(6.))
+                        .child(
+                            Label::new(t!("chat-to-queue"))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Placeholder),
+                        )
+                        .child(KeyHint::new("⌥↩")),
+                )
+            })
             .when(stoppable, |this| {
-                this.child(div().flex_1()).child(
+                this.child(
                     h_flex()
                         .gap(px(4.))
                         .child(
@@ -5643,8 +5753,8 @@ impl ChatView {
 
         let send_tooltip = if is_shell_input {
             t!("chat-run-shell-command")
-        } else if self.running || self.pending_prompt {
-            t!("chat-queue-followup")
+        } else if self.running {
+            t!("chat-steer-the-run")
         } else {
             t!("chat-send")
         };
@@ -5694,7 +5804,7 @@ impl ChatView {
             })
             .when(self.running && !is_shell_input, |this| {
                 this.child(
-                    Button::new("steer", t!("chat-steer"))
+                    Button::new("queue", t!("chat-queue-followup"))
                         .style(if has_text && ready {
                             ButtonStyle::Outlined
                         } else {
@@ -5702,9 +5812,9 @@ impl ChatView {
                         })
                         .size(ButtonSize::Medium)
                         .disabled(!has_text || !ready)
-                        .tooltip(Tooltip::with_keys(t!("chat-steer-the-run"), "⌘↩"))
+                        .tooltip(Tooltip::with_keys(t!("chat-to-queue"), "⌥↩"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.submit_steer(&SubmitSteer, window, cx)
+                            this.queue_message(&QueueMessage, window, cx)
                         })),
                 )
             })
@@ -5746,8 +5856,8 @@ impl ChatView {
                     )
                     .gap(px(6.))
                     .children(restore_banner)
-                    .children(queued_strip)
                     .child(activity_line)
+                    .children(self.render_queue(cx))
                     .child(
                         v_flex()
                             .relative()
@@ -5772,7 +5882,7 @@ impl ChatView {
                             .w_full()
                             .rounded(px(8.))
                             .border_1()
-                            .border_color(if self.shell_mode {
+                            .border_color(if is_shell_input {
                                 colors.warning
                             } else if focused {
                                 colors.border_focused
@@ -5820,40 +5930,9 @@ impl ChatView {
                                                             "chat-attach-files"
                                                         )))
                                                         .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.prompt_attach_files(cx)
+                                                            this.prompt_attach(false, cx)
                                                         })),
                                                     ),
-                                            )
-                                            .child(
-                                                IconButton::new(
-                                                    "slash-commands",
-                                                    IconName::Sparkle,
-                                                )
-                                                .icon_size(IconSize::Small)
-                                                .disabled(!ready)
-                                                .tooltip(Tooltip::text(t!(
-                                                    "chat-commands-and-skills"
-                                                )))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.open_slash_commands(window, cx)
-                                                })),
-                                            )
-                                            .child(
-                                                IconButton::new(
-                                                    "toggle-shell-mode",
-                                                    IconName::Terminal,
-                                                )
-                                                .icon_size(IconSize::Small)
-                                                .toggle_state(self.shell_mode)
-                                                .when(self.shell_mode, |this| {
-                                                    this.style(ButtonStyle::Tinted(
-                                                        TintColor::Accent,
-                                                    ))
-                                                })
-                                                .tooltip(Tooltip::text(t!("chat-shell-mode")))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.toggle_shell_mode(window, cx)
-                                                })),
                                             )
                                             .child(
                                                 IconButton::new("compact", IconName::Compact)
@@ -5903,6 +5982,9 @@ impl Render for ChatView {
         self.find_before_render(window, cx);
         self.focus_pending_dialog(window, cx);
         self.focus_new_prompt(window, cx);
+        if std::mem::take(&mut self.focus_composer) {
+            window.focus(&self.composer_focus_handle(cx));
+        }
         self.sync_plugin_view_focus(window, cx);
         let colors = cx.theme().colors.clone();
         let body = if self.rows.is_empty() {
@@ -6028,7 +6110,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::history_up))
             .on_action(cx.listener(Self::history_down))
             .on_action(cx.listener(Self::submit))
-            .on_action(cx.listener(Self::submit_steer))
+            .on_action(cx.listener(Self::queue_message))
             .on_action(cx.listener(Self::cancel_run))
             .on_action(cx.listener(Self::toggle_model_picker))
             .on_action(cx.listener(Self::copy_selection))
@@ -6584,6 +6666,20 @@ fn tool_output_language(detail: &str) -> Option<&str> {
     }
 }
 
+/// Whether a session ends in the middle of pi's work.
+fn was_cut_off(messages: &[Value]) -> bool {
+    messages
+        .iter()
+        .rev()
+        .find_map(|message| match message["role"].as_str() {
+            Some("user" | "toolResult") => Some(true),
+            Some("assistant") => Some(message["stopReason"] == "toolUse"),
+            // A command of the person, a summary: look further back.
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 /// Syntax or diff highlights for a tool call's output preview.
 fn highlight_spans(
     highlights: &[(std::ops::Range<usize>, gpui::Hsla)],
@@ -6777,25 +6873,13 @@ fn step_history_index(current: Option<usize>, len: usize, delta: isize) -> Optio
     }
 }
 
-/// Builds `PathPromptOptions` for the composer `+` attach button.
-///
-/// On Linux (`org.freedesktop.portal.FileChooser`) and Windows (`FOS_PICKFOLDERS`),
-/// setting `directories: true` switches the OS dialog into a folder-only picker where
-/// files cannot be chosen. Only ask for mixed files + folders when the platform
-/// supports it (macOS).
-fn attach_prompt_options(
-    mixed_supported: bool,
-    directories_only: bool,
-    prompt: String,
-) -> gpui::PathPromptOptions {
-    let (files, directories) = if directories_only {
-        (false, true)
-    } else {
-        (true, mixed_supported)
-    };
+/// Linux and Windows have no dialog for files and folders at once: one that
+/// may pick folders shows only them.
+#[cfg(not(target_os = "macos"))]
+fn attach_prompt_options(directories_only: bool, prompt: String) -> gpui::PathPromptOptions {
     gpui::PathPromptOptions {
-        files,
-        directories,
+        files: !directories_only,
+        directories: directories_only,
         multiple: true,
         prompt: Some(prompt.into()),
     }
@@ -7035,6 +7119,21 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_ends_in_the_middle_was_cut_off() {
+        let user = json!({ "role": "user" });
+        let result = json!({ "role": "toolResult" });
+        let bash = json!({ "role": "bashExecution" });
+        let assistant = |reason: &str| json!({ "role": "assistant", "stopReason": reason });
+        assert!(!was_cut_off(&[]));
+        assert!(!was_cut_off(&[user.clone(), assistant("stop")]));
+        assert!(!was_cut_off(&[user.clone(), assistant("stop"), bash]));
+        assert!(!was_cut_off(&[user.clone(), assistant("aborted")]));
+        assert!(was_cut_off(std::slice::from_ref(&user)));
+        assert!(was_cut_off(&[user.clone(), assistant("toolUse")]));
+        assert!(was_cut_off(&[user, assistant("toolUse"), result]));
+    }
+
+    #[test]
     fn tool_detail_prefers_command() {
         assert_eq!(
             tool_detail(&json!({ "command": "ls -la\npwd" })),
@@ -7125,57 +7224,29 @@ mod tests {
     }
 
     #[test]
-    fn shell_command_parsing_supports_bang_double_bang_and_shell_mode() {
-        assert_eq!(
-            parse_shell_command("!git status", false),
-            Some(ShellCommand {
-                command: "git status",
-                exclude_from_context: false,
-            })
-        );
-        assert_eq!(
-            parse_shell_command("!!  ls -la ", false),
-            Some(ShellCommand {
-                command: "ls -la",
-                exclude_from_context: true,
-            })
-        );
-        assert_eq!(parse_shell_command("!", false), None);
-        assert_eq!(parse_shell_command("!!   ", false), None);
-        assert_eq!(parse_shell_command("plain prompt", false), None);
-        assert_eq!(
-            parse_shell_command("cargo test", true),
-            Some(ShellCommand {
-                command: "cargo test",
-                exclude_from_context: false,
-            })
-        );
-        assert_eq!(
-            parse_shell_command("!!echo hi", true),
-            Some(ShellCommand {
-                command: "echo hi",
-                exclude_from_context: true,
-            })
-        );
-        assert_eq!(parse_shell_command("   ", true), None);
+    fn shell_commands_start_with_a_bang() {
+        let parsed = |text| {
+            parse_shell_command(text).map(|shell| (shell.command, shell.exclude_from_context))
+        };
+        assert_eq!(parsed("!git status"), Some(("git status", false)));
+        assert_eq!(parsed(" !!  ls -la "), Some(("ls -la", true)));
+        assert_eq!(parsed("!"), None);
+        assert_eq!(parsed("!!   "), None);
+        assert_eq!(parsed("a plain prompt!"), None);
     }
 
     #[test]
-    fn attach_prompt_options_picks_files_when_mixed_mode_is_unsupported() {
-        // Linux / Windows: left-click picks files only (so portal doesn't lock to folders).
-        let linux_files = attach_prompt_options(false, false, "Attach".into());
-        assert!(linux_files.files);
-        assert!(!linux_files.directories);
-        assert!(linux_files.multiple);
-
-        // Right-click explicitly asks for folders.
-        let linux_dirs = attach_prompt_options(false, true, "Attach".into());
-        assert!(!linux_dirs.files);
-        assert!(linux_dirs.directories);
-
-        // macOS: left-click allows selecting both files and folders.
-        let mac_mixed = attach_prompt_options(true, false, "Attach".into());
-        assert!(mac_mixed.files);
-        assert!(mac_mixed.directories);
+    fn the_output_of_a_running_command_keeps_its_end() {
+        let mut bash = RunningBash {
+            id: "1".into(),
+            row: 0,
+            output: String::new(),
+        };
+        for _ in 0..60_000 {
+            bash.append("größe\n");
+        }
+        assert!(bash.output.len() <= 2 * RunningBash::KEPT_BYTES);
+        assert!(bash.output.len() >= RunningBash::KEPT_BYTES - 4);
+        assert!(bash.output.ends_with("größe\n"));
     }
 }

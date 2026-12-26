@@ -279,10 +279,25 @@ chat-no-models-match = 一致するモデルがありません
 chat-thinking-level = 思考
 chat-change-model = モデルを変更
 chat-to-stop = で停止
+# Next to the keys, like "to stop": the message waits until pi is done.
+chat-to-queue = でキューに追加
 chat-steer-the-run = 実行を操作
+chat-queued-header = キュー ({ $count })
+# After a run was stopped or failed: nothing is sent by itself until then.
+chat-queue-held = キュー ({ $count })、次のメッセージの後に送信されます
+chat-queue-steer-now = 今すぐ割り込み送信
+chat-queue-send-now = 今すぐ送信
+chat-queue-edit = キュー内のメッセージを編集
+chat-queue-remove = キューから削除
 chat-send = 送信
+chat-bash-already-running = シェルコマンドが実行中です。先に Esc で停止してください。
+chat-bash-cancelled = コマンドをキャンセルしました。
+chat-bash-exit-code = 終了コード { $code } で終了
+chat-run-shell-command = シェルコマンドを実行
 chat-stop = 停止
 chat-compact-context = コンテキストを圧縮
+chat-attach-files = ファイルまたはフォルダを添付
+chat-attach-prompt = 添付
 chat-loading-session-history = セッション履歴を読み込み中…
 chat-ready = 準備完了
 chat-empty-hint = 下にタスクを書いてください。Enter で pi に送信します。
@@ -897,6 +912,30 @@ remote-folder-placeholder = そのマシンのフォルダー
 remote-folder-title = { $name } にプロジェクトを追加
 # In place of the version in the sidebar; very little room.
 remote-no-pi = pi なし
+
+# The panel of a machine, opened from its row in the sidebar.
+machine-panel-open = このマシンの状態、セッション、アップデート
+# Under a number: how many pi processes there do this.
+machine-panel-working = 作業中
+machine-panel-asking = 返答待ち
+machine-panel-idle = 待機中
+machine-panel-system = システム
+# Since when the machine is on; the value is one of the three times below.
+machine-panel-uptime = 稼働時間
+# Busy cores on average over the last minute.
+machine-panel-load = 負荷
+machine-panel-load-of = { $cores } コア中 { $load }
+machine-panel-memory = 使用中のメモリ
+machine-panel-disk-free = ディスクの空き
+# An amount of memory or disk, like "8 GB of 16 GB".
+machine-panel-of = { $total } 中 { $part }
+machine-panel-days = { $days } 日 { $hours } 時間
+machine-panel-hours = { $hours } 時間 { $minutes } 分
+machine-panel-minutes = { $minutes } 分
+machine-panel-check = アップデートを確認
+machine-panel-reload = pi を再読み込み
+machine-panel-old-helper = このマシンの補助プログラムは古いバージョンのアプリのものです。何も作業していないときに「pi を再読み込み」を押すと置き換えられます。
+
 remote-not-a-folder = フォルダーではありません。
 remote-offline-title = { $host } に接続していません
 remote-chip-offline = { $host }: 未接続
@@ -910,6 +949,7 @@ remote-upload-too-big = { $file } は大きすぎます。別のマシンにコ�
 # Above the message field while the connection is lost.
 remote-chat-offline = 接続が切れました。pi は { $host } で作業を続けています。再接続中…
 remote-chat-sending = 送信中
+remote-chat-cut-off = 接続が切れている間に、pi は作業を終える前に停止しました。続けるように伝えてください。
 
 # $reason is a sentence from below or ssh's own words.
 machine-not-connected = { $host } に接続していません: { $reason }
@@ -938,23 +978,12 @@ settings-mention-color-green = グリーン
 settings-mention-color-amber = アンバー
 settings-mention-color-purple = パープル
 settings-mention-color-red = レッド
-chat-attach-files = ファイルまたはフォルダを添付
-chat-attach-prompt = 添付
-chat-bash-already-running = シェルコマンドが実行中です。先に Esc で停止してください。
-chat-bash-cancelled = コマンドをキャンセルしました。
-chat-bash-exit-code = 終了コード { $code } で終了
 chat-commands-and-skills = コマンドとスキル (/)
 chat-menu-clone = セッションを複製
 chat-menu-copy-last = 最後の回答をコピー
 chat-menu-export-html = HTML をエクスポート
 chat-menu-session-info = セッション情報
-chat-queue-edit = キュー内のメッセージを編集
 chat-queue-followup = フォローアップをキューに追加
-chat-queue-remove = キューから削除
-chat-queue-send-now = 今すぐ送信
-chat-queue-steer-now = 今すぐ割り込み送信
-chat-queued-header = キュー ({ $count })
-chat-run-shell-command = シェルコマンドを実行
 chat-shell-mode = シェルモード (!コマンド)
 chat-shell-placeholder = このプロジェクトでシェルコマンドを実行…
 chat-steer = 割り込み

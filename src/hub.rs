@@ -82,6 +82,7 @@ actions!(
 
 mod folder_picker;
 mod login;
+mod machine_panel;
 mod mission_control;
 mod palette_view;
 mod remote_setups;
@@ -423,6 +424,8 @@ enum UpdatePopover {
     App,
     Pi(SetupKey),
     Extensions(SetupKey),
+    /// Everything about another machine, its updates included.
+    Machine(SetupKey),
 }
 
 /// Text fields of the open Settings page (the other controls need no state).
@@ -632,6 +635,7 @@ pub struct HubView {
     tab_order: Vec<Tab>,
 
     update_popover: Option<UpdatePopover>,
+    machine_panel: Option<machine_panel::MachinePanel>,
     update_popover_closed_at: Option<std::time::Instant>,
     /// The setup `pi update` runs for right now, and what it does.
     pi_updating: Option<(SetupKey, String)>,
@@ -911,6 +915,7 @@ impl HubView {
             tab_order: Vec::new(),
 
             update_popover: None,
+            machine_panel: None,
             update_popover_closed_at: None,
             pi_updating: None,
             providers_setup: None,
@@ -1135,7 +1140,7 @@ impl HubView {
             .filter(|entry| self.is_reloaded_by(&reload, &entry.path, cx))
             .map(|entry| entry.path.clone())
             .collect();
-        self.stop_idle_elsewhere(&projects, cx);
+        let renewed = self.renew_idle_elsewhere(&projects, true, cx);
         let restarted: Vec<SetupKey> = self
             .workspaces
             .iter()
@@ -1151,12 +1156,37 @@ impl HubView {
                 .map(|setup| Some(setup.name.clone()))
                 .collect(),
         };
-        for key in without_sessions {
-            if !restarted.contains(&key) {
+        let without_sessions: Vec<SetupKey> = without_sessions
+            .into_iter()
+            .filter(|key| !restarted.contains(key))
+            .collect();
+        if !projects
+            .iter()
+            .any(|project| remote_path::is_remote(project))
+        {
+            for key in without_sessions {
                 self.check_setup(key, cx);
             }
+            self.restart_projects(projects, true, cx);
+            return;
         }
-        self.restart_projects(projects, true, cx);
+        // A machine may have got a new host program: ask it after that.
+        self.reloading.extend(projects.iter().cloned());
+        cx.spawn(async move |this, cx| {
+            renewed.await;
+            this.update(cx, |this, cx| {
+                for project in &projects {
+                    this.reloading.remove(project);
+                }
+                for key in without_sessions {
+                    this.check_setup(key, cx);
+                }
+                this.restart_projects(projects, true, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The projects that run on the setup `key`.
@@ -1583,7 +1613,7 @@ impl HubView {
         // On macOS our own picker reuses one panel; gpui's builds a new one each
         // time and blocks the main thread while doing it.
         #[cfg(target_os = "macos")]
-        let picker = platform::pick_folders(t!("hub-add"));
+        let picker = platform::pick_paths(t!("hub-add"), false);
         #[cfg(not(target_os = "macos"))]
         let picker = {
             let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -2067,26 +2097,86 @@ impl HubView {
             reply.finish(&self.plugins, Err(error), cx);
             return;
         }
+        self.restart_session(chat.clone(), cx, move |this, result, cx| {
+            let info = result.map(|()| this.session_info(&chat, cx));
+            reply.finish(&this.plugins, info, cx);
+        });
+    }
+
+    /// "Reload" in the menu of an open session: a fresh pi for this one, the
+    /// others keep working. Asks first while pi is working in it.
+    fn confirm_reload_session(
+        &mut self,
+        chat: Entity<ChatView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !chat.read(cx).is_running() {
+            self.reload_session(chat, cx);
+            return;
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &t!("hub-reload-question", count = 1),
+            Some(&t!("hub-restart-about")),
+            &[t!("hub-reload").as_str(), t!("hub-cancel").as_str()],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await.ok() == Some(0) {
+                this.update(cx, |this, cx| this.reload_session(chat, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn reload_session(&mut self, chat: Entity<ChatView>, cx: &mut Context<Self>) {
+        let key = self.setup_key(chat.read(cx).workspace(), cx);
+        self.restart_session(chat, cx, move |this, result, cx| {
+            if result.is_ok() {
+                this.notice = Some((t!("hub-reloaded", count = 1), Color::Default));
+                this.check_pi_updates(&key, CheckReason::PiChanged, cx);
+            }
+        });
+    }
+
+    /// Checks the pi of a session's project again (it may have been updated),
+    /// restarts the session with it and tells `done` how it went.
+    fn restart_session(
+        &mut self,
+        chat: Entity<ChatView>,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static,
+    ) {
         let key = self.setup_key(chat.read(cx).workspace(), cx);
         let launch = Settings::get(cx).launch(&key);
         let check = cx.background_spawn(async move { pi::check_installation(&launch) });
         cx.spawn(async move |this, cx| {
             let result = check.await;
             this.update(cx, |this, cx| {
-                let installation = match result {
-                    Ok(installation) => installation,
+                let result = match result {
+                    Ok(installation) => {
+                        this.set_installation(
+                            &key,
+                            InstallationState::Ready(installation.clone()),
+                            cx,
+                        );
+                        // A tab closed meanwhile must not get a pi nobody sees.
+                        if this.open_chats().contains(&chat) {
+                            chat.update(cx, |chat, cx| chat.restart(installation, cx));
+                            Ok(())
+                        } else {
+                            Err("the session was closed".to_string())
+                        }
+                    }
                     Err(error) => {
                         let message = error.to_string();
                         this.set_installation(&key, InstallationState::Failed(error), cx);
-                        reply.finish(&this.plugins, Err(message), cx);
-                        cx.notify();
-                        return;
+                        Err(message)
                     }
                 };
-                this.set_installation(&key, InstallationState::Ready(installation.clone()), cx);
-                chat.update(cx, |chat, cx| chat.restart(installation, cx));
-                let info = this.session_info(&chat, cx);
-                reply.finish(&this.plugins, Ok(info), cx);
+                done(this, result, cx);
                 cx.notify();
             })
             .ok();
@@ -4181,7 +4271,8 @@ impl HubView {
         });
 
         // Orange: waits for the person. A spinner: works in an open tab.
-        // Green: works on its machine without one. Grey: open, nothing to do.
+        // Green: works on its machine without one. Grey: pi is on, with or
+        // without a tab, and has nothing to do.
         let marker = if asks {
             Indicator::dot(Color::Warning).into_any_element()
         } else if is_running && !is_running_here && !is_busy {
@@ -4195,7 +4286,7 @@ impl HubView {
                     Color::Muted
                 })
                 .into_any_element()
-        } else if row.open_chat.is_some() {
+        } else if row.open_chat.is_some() || elsewhere.is_some() {
             Indicator::dot(Color::Muted).into_any_element()
         } else {
             div().into_any_element()
@@ -4300,7 +4391,7 @@ impl HubView {
                 this.confirm_close(view.clone(), window, cx);
             }))
         });
-        let stop_button = (row.open_chat.is_none() && (is_running || asks)).then(|| {
+        let stop_button = elsewhere.map(|_| {
             let row = row.clone();
             IconButton::new(
                 ElementId::Name(format!("session-stop:{}", row.id).into()),
@@ -4431,6 +4522,20 @@ impl HubView {
                 }
             }
         }));
+        // A session without a tab gets a fresh pi when it is opened.
+        let reload = row.open_chat.clone().map(|view| {
+            item(
+                "menu-reload",
+                IconName::Refresh,
+                t!("hub-reload"),
+                Color::Default,
+                true,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.session_menu = None;
+                this.confirm_reload_session(view.clone(), window, cx);
+            }))
+        });
         let close = row.open_chat.clone().map(|view| {
             item(
                 "menu-close",
@@ -4494,6 +4599,7 @@ impl HubView {
                     }))
                     .child(rename)
                     .child(hide)
+                    .children(reload)
                     .children(close)
                     .children(stop)
                     .child(div().my(px(4.)).h(px(1.)).bg(colors.border_variant))
@@ -6320,6 +6426,7 @@ impl HubView {
     fn toggle_update_popover(&mut self, popover: UpdatePopover, cx: &mut Context<Self>) {
         if self.update_popover.as_ref() == Some(&popover) {
             self.update_popover = None;
+            self.machine_panel = None;
         } else if self
             .update_popover_closed_at
             .is_none_or(|closed| closed.elapsed() > std::time::Duration::from_millis(250))
@@ -6330,6 +6437,7 @@ impl HubView {
     }
 
     fn close_update_popover(&mut self, cx: &mut Context<Self>) {
+        self.machine_panel = None;
         if self.update_popover.take().is_some() {
             self.update_popover_closed_at = Some(std::time::Instant::now());
             cx.notify();
@@ -6353,7 +6461,10 @@ impl HubView {
         if self.pi_updating.is_some() {
             return;
         }
-        self.update_popover = None;
+        // The panel of a machine shows how the update goes.
+        if !matches!(self.update_popover, Some(UpdatePopover::Machine(_))) {
+            self.update_popover = None;
+        }
         self.pi_updating = Some((key.clone(), label.clone()));
         let updates_pi = args.is_empty();
         // Setups can share one pi and differ in accounts and extensions.
@@ -6401,7 +6512,7 @@ impl HubView {
                         .map(|entry| entry.path.clone())
                         .filter(|project| sharing.contains(&this.setup_key(project, cx)))
                         .collect();
-                    this.stop_idle_elsewhere(&shared, cx);
+                    this.renew_idle_elsewhere(&shared, false, cx).detach();
                 }
                 if let Some(updates) = this
                     .setups
@@ -6518,8 +6629,7 @@ impl HubView {
         self.render_update_chips(key, cx)
     }
 
-    /// A chip per kind of update of a setup. In the row of a machine there is
-    /// little room, so the extensions are only counted.
+    /// A chip per kind of update of a setup on this computer.
     fn render_update_chips(&self, key: &SetupKey, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let name = key.clone().unwrap_or_default();
         let updates = self.updates_of(key);
@@ -6539,30 +6649,17 @@ impl HubView {
         }
         let count = updates.packages.len();
         if count > 0 {
-            let elsewhere = self.is_elsewhere(key, cx);
             let popover = UpdatePopover::Extensions(key.clone());
-            let chip = self
-                .update_chip(
-                    format!("extension-updates:{name}"),
-                    if elsewhere {
-                        count.to_string()
-                    } else {
-                        t!("piup-extensions", count = count)
-                    },
-                    true,
-                    popover.clone(),
-                    cx,
-                )
-                .when(elsewhere, |this| {
-                    this.tooltip(Tooltip::text(t!("piup-extension-updates")))
-                });
+            let chip = self.update_chip(
+                format!("extension-updates:{name}"),
+                t!("piup-extensions", count = count),
+                true,
+                popover.clone(),
+                cx,
+            );
             chips.push(self.with_update_popover(chip, popover, cx));
         }
         chips
-    }
-
-    fn is_elsewhere(&self, key: &SetupKey, cx: &App) -> bool {
-        Settings::get(cx).launch(key).host.is_some()
     }
 
     /// A button that opens the popover of an update.
@@ -6676,12 +6773,10 @@ impl HubView {
             UpdatePopover::App => self.render_app_update_popover(cx),
             UpdatePopover::Pi(key) => self.render_pi_update_popover(key, cx),
             UpdatePopover::Extensions(key) => self.render_extension_popover(key, cx),
+            UpdatePopover::Machine(key) => self.render_machine_panel(key, cx),
         });
         // The footer is at the bottom of the window, a machine near the top.
-        let below = match &popover {
-            UpdatePopover::App => false,
-            UpdatePopover::Pi(key) | UpdatePopover::Extensions(key) => self.is_elsewhere(key, cx),
-        };
+        let below = matches!(popover, UpdatePopover::Machine(_));
         div()
             .relative()
             .flex_none()
@@ -6726,17 +6821,19 @@ impl HubView {
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_update_popover(cx)))
     }
 
-    /// Whose pi a popover is about, when it is not this computer's.
-    fn update_title(&self, title: String, key: &SetupKey, cx: &App) -> String {
-        match Settings::get(cx).launch(key).host {
-            Some(host) => format!("{title} · {host}"),
-            None => title,
+    fn render_pi_update_popover(&self, key: &SetupKey, cx: &mut Context<Self>) -> AnyElement {
+        if self.updates_of(key).pi.is_none() {
+            return div().into_any_element();
         }
+        self.update_popover_frame(cx)
+            .children(self.pi_update_body(key, cx))
+            .into_any_element()
     }
 
-    fn render_pi_update_popover(&self, key: &SetupKey, cx: &mut Context<Self>) -> AnyElement {
+    /// The new pi, whether it fits this app, and the button for it.
+    fn pi_update_body(&self, key: &SetupKey, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(latest) = self.updates_of(key).pi else {
-            return div().into_any_element();
+            return Vec::new();
         };
         let key = key.clone();
         let current = match self.installation_of(&key) {
@@ -6764,46 +6861,62 @@ impl HubView {
                 false,
             ),
         };
-        self.update_popover_frame(cx)
-            .child(
-                Label::new(self.update_title(t!("piup-title"), &key, cx))
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            )
-            .child(Label::new(format!("{current} → {latest}")).weight(FontWeight::MEDIUM))
-            .child(Label::new(note).size(LabelSize::Small).color(color))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("run-pi-update", t!("piup-update-pi"))
-                            .style(ButtonStyle::Tinted(TintColor::Accent))
-                            .disabled(!allowed)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.run_pi_update(
-                                    key.clone(),
-                                    t!("piup-updating-pi-to", latest = latest),
-                                    Vec::new(),
-                                    cx,
-                                )
-                            })),
+        vec![
+            Label::new(t!("piup-title"))
+                .size(LabelSize::Small)
+                .color(Color::Placeholder)
+                .into_any_element(),
+            Label::new(format!("{current} → {latest}"))
+                .weight(FontWeight::MEDIUM)
+                .into_any_element(),
+            Label::new(note)
+                .size(LabelSize::Small)
+                .color(color)
+                .into_any_element(),
+            h_flex()
+                .gap(px(8.))
+                .child(
+                    Button::new("run-pi-update", t!("piup-update-pi"))
+                        .style(ButtonStyle::Tinted(TintColor::Accent))
+                        .disabled(!allowed)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.run_pi_update(
+                                key.clone(),
+                                t!("piup-updating-pi-to", latest = latest),
+                                Vec::new(),
+                                cx,
+                            )
+                        })),
+                )
+                .when(!allowed, |this| {
+                    this.child(
+                        Button::new("pi-update-app", t!("piup-check-for-app-updates")).on_click(
+                            |_, _, cx| {
+                                AutoUpdater::global(cx)
+                                    .update(cx, |updater, cx| updater.check(true, cx))
+                            },
+                        ),
                     )
-                    .when(!allowed, |this| {
-                        this.child(
-                            Button::new("pi-update-app", t!("piup-check-for-app-updates"))
-                                .on_click(|_, _, cx| {
-                                    AutoUpdater::global(cx)
-                                        .update(cx, |updater, cx| updater.check(true, cx))
-                                }),
-                        )
-                    }),
-            )
-            .into_any_element()
+                })
+                .into_any_element(),
+        ]
     }
 
     fn render_extension_popover(&self, key: &SetupKey, cx: &mut Context<Self>) -> AnyElement {
+        self.update_popover_frame(cx)
+            .child(
+                Label::new(t!("piup-extension-updates"))
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder),
+            )
+            .children(self.extension_update_rows(key, cx))
+            .into_any_element()
+    }
+
+    /// A row per extension with a newer version, and a button for all.
+    fn extension_update_rows(&self, key: &SetupKey, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let packages = self.updates_of(key).packages;
-        let rows: Vec<AnyElement> = packages
+        let mut rows: Vec<AnyElement> = packages
             .iter()
             .enumerate()
             .map(|(index, package)| {
@@ -6836,18 +6949,11 @@ impl HubView {
             })
             .collect();
         let count = packages.len();
-        let title = self.update_title(t!("piup-extension-updates"), key, cx);
-        let key = key.clone();
-        self.update_popover_frame(cx)
-            .child(
-                Label::new(title)
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            )
-            .children(rows)
-            .when(count > 1, |this| {
-                this.child(
-                    h_flex().child(
+        if count > 1 {
+            let key = key.clone();
+            rows.push(
+                h_flex()
+                    .child(
                         Button::new(
                             "update-all-extensions",
                             t!("piup-update-all", count = count),
@@ -6861,10 +6967,11 @@ impl HubView {
                                 cx,
                             )
                         })),
-                    ),
-                )
-            })
-            .into_any_element()
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows
     }
 
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

@@ -573,7 +573,31 @@ fn a_pi_that_fails_says_why() {
 }
 
 #[test]
-fn idle_things_end_and_work_does_not() {
+fn an_idle_session_goes_on_without_the_app() {
+    let server = Server::new(&[
+        ("PI_GPUI_HOST_IDLE_PI_MS", 300),
+        ("PI_GPUI_HOST_IDLE_DAEMON_MS", 300),
+    ]);
+    let session = server.directory.join("session.jsonl");
+    std::fs::write(&session, "{}").unwrap();
+    let session = session.display().to_string();
+    let mut client = server.connect();
+    client.ask("pi.start", server.pi(Some(&session)));
+    let pid = server.number("pid");
+    client.cut();
+    // Many times longer than anything idle is kept.
+    thread::sleep(Duration::from_millis(2500));
+    assert!(alive(pid), "only a person stops a session");
+    let mut client = server.connect();
+    let pis = client.ask("pi.list", json!({}));
+    assert_eq!(pis["pis"][0]["saved"], true);
+    assert_eq!(server.number("pid"), pid);
+    client.ask("pi.stop", json!({ "pi": pis["pis"][0]["pi"] }));
+    until(|| (!alive(pid)).then_some(()));
+}
+
+#[test]
+fn an_empty_session_ends_and_work_does_not() {
     let server = Server::new(&[
         ("PI_GPUI_HOST_IDLE_PI_MS", 400),
         ("PI_GPUI_HOST_IDLE_DAEMON_MS", 400),

@@ -1962,7 +1962,7 @@ enum SizeUnit {
 }
 
 /// A byte count as shown in the footer: `512 B`, `1.5 KB`, `2 MB`.
-fn format_size(bytes: u64) -> String {
+pub fn format_size(bytes: u64) -> String {
     let (size, unit) = size_in_units(bytes);
     match unit {
         SizeUnit::Bytes => t!("file-status-bytes", size = size),

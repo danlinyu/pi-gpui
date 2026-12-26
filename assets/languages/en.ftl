@@ -292,10 +292,25 @@ chat-no-models-match = No models match
 chat-thinking-level = Thinking
 chat-change-model = Change model
 chat-to-stop = to stop
+# Next to the keys, like "to stop": the message waits until pi is done.
+chat-to-queue = to queue
 chat-steer-the-run = Steer the run
+chat-queued-header = Queued ({ $count })
+# After a run was stopped or failed: nothing is sent by itself until then.
+chat-queue-held = Queued ({ $count }), sent after your next message
+chat-queue-steer-now = Steer now
+chat-queue-send-now = Send now
+chat-queue-edit = Edit queued message
+chat-queue-remove = Remove from queue
 chat-send = Send
+chat-bash-already-running = A shell command is already running. Press Esc to stop it first.
+chat-bash-cancelled = Command cancelled.
+chat-bash-exit-code = Exited with code { $code }
+chat-run-shell-command = Run shell command
 chat-stop = Stop
 chat-compact-context = Compact context
+chat-attach-files = Attach files or folders
+chat-attach-prompt = Attach
 chat-loading-session-history = Loading session history…
 chat-ready = Ready
 chat-empty-hint = Describe a task below. Enter sends it to pi.
@@ -928,6 +943,30 @@ remote-folder-placeholder = Folder on that machine
 remote-folder-title = Add a project on { $name }
 # In place of the version in the sidebar; very little room.
 remote-no-pi = no pi
+
+# The panel of a machine, opened from its row in the sidebar.
+machine-panel-open = Status, sessions and updates of this machine
+# Under a number: how many pi processes there do this.
+machine-panel-working = Working
+machine-panel-asking = Waiting for you
+machine-panel-idle = Idle
+machine-panel-system = System
+# Since when the machine is on; the value is one of the three times below.
+machine-panel-uptime = Running for
+# Busy cores on average over the last minute.
+machine-panel-load = Load
+machine-panel-load-of = { $load } of { $cores } cores
+machine-panel-memory = Memory used
+machine-panel-disk-free = Disk free
+# An amount of memory or disk, like "8 GB of 16 GB".
+machine-panel-of = { $part } of { $total }
+machine-panel-days = { $days } d { $hours } h
+machine-panel-hours = { $hours } h { $minutes } min
+machine-panel-minutes = { $minutes } min
+machine-panel-check = Check for updates
+machine-panel-reload = Reload pi
+machine-panel-old-helper = The helper on this machine is from an older version of the app. It is replaced when you press Reload pi while nothing is working here.
+
 remote-not-a-folder = That is not a folder.
 remote-offline-title = No connection to { $host }
 remote-chip-offline = { $host }: no connection
@@ -941,6 +980,7 @@ remote-upload-too-big = { $file } is too big to attach. Files up to 100 MB can b
 # Above the message field while the connection is lost.
 remote-chat-offline = No connection. pi goes on working on { $host }; connecting again…
 remote-chat-sending = Sending
+remote-chat-cut-off = pi stopped while there was no connection, before it was done. Tell it to go on.
 
 # $reason is a sentence from below or ssh's own words.
 machine-not-connected = No connection to { $host }: { $reason }
@@ -969,23 +1009,12 @@ settings-mention-color-green = Green
 settings-mention-color-amber = Amber
 settings-mention-color-purple = Purple
 settings-mention-color-red = Red
-chat-attach-files = Attach files or folders
-chat-attach-prompt = Attach
-chat-bash-already-running = A shell command is already running. Press Esc to stop it first.
-chat-bash-cancelled = Command cancelled.
-chat-bash-exit-code = Exited with code { $code }
 chat-commands-and-skills = Commands & skills (/)
 chat-menu-clone = Clone session
 chat-menu-copy-last = Copy last answer
 chat-menu-export-html = Export HTML
 chat-menu-session-info = Session info
-chat-queue-edit = Edit queued message
 chat-queue-followup = Queue follow-up
-chat-queue-remove = Remove from queue
-chat-queue-send-now = Send now
-chat-queue-steer-now = Steer now
-chat-queued-header = Queued ({ $count })
-chat-run-shell-command = Run shell command
 chat-shell-mode = Shell mode (!command)
 chat-shell-placeholder = Run a shell command in this project…
 chat-steer = Steer

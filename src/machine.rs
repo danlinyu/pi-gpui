@@ -263,22 +263,90 @@ impl Machine {
     }
 
     /// Ends the pi processes in `folders` that do nothing and are on nobody's
-    /// screen. Blocking.
-    pub fn stop_idle(&self, folders: &[PathBuf]) {
+    /// screen, so they can start again fresh. Returns their folders and
+    /// sessions; one nobody has said anything in is not worth it. Blocking.
+    pub fn stop_idle(&self, folders: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
         let Ok(answer) = self.request("pi.list", json!({})) else {
-            return;
+            return Vec::new();
         };
+        let mut stopped = Vec::new();
         for pi in answer["pis"].as_array().into_iter().flatten() {
-            let ours = pi["cwd"]
-                .as_str()
-                .is_some_and(|cwd| folders.iter().any(|folder| folder.as_os_str() == cwd));
+            let Some(cwd) = pi["cwd"].as_str().map(PathBuf::from) else {
+                continue;
+            };
             let idle = pi["ended"].is_null()
                 && pi["running"] == false
                 && pi["attached"] == false
                 && pi["questions"] == 0;
-            if ours && idle {
-                let _ = self.request("pi.stop", json!({ "pi": pi["pi"] }));
+            if !idle || !folders.contains(&cwd) {
+                continue;
             }
+            let ended = self.request("pi.stop", json!({ "pi": pi["pi"] })).is_ok();
+            // Hosts before this field listed only what had a session.
+            let saved = pi["saved"] != false;
+            if let Some(session) = pi["session"].as_str()
+                && ended
+                && saved
+            {
+                stopped.push((cwd, PathBuf::from(session)));
+            }
+        }
+        stopped
+    }
+
+    /// Puts the host program of this app in the place of an older one, which
+    /// is left alone as long as any pi runs under it. Only for a reload the
+    /// person asked for, after `stop_idle`: sessions with a tab here start
+    /// again by themselves, and nothing else may be running. Blocking.
+    pub fn replace_host(&self) {
+        if self.lock().facts["version"].as_str() == Some(VERSION) {
+            return;
+        }
+        // The ones `stop_idle` stopped take a moment to end.
+        let ended_by = Instant::now() + Duration::from_secs(8);
+        loop {
+            let Ok(answer) = self.request("pi.list", json!({})) else {
+                return;
+            };
+            let on: Vec<&Value> = answer["pis"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|pi| pi["ended"].is_null())
+                .collect();
+            let works = |pi: &&Value| pi["running"] == true || pi["questions"].as_u64() > Some(0);
+            if on.iter().any(works) {
+                return;
+            }
+            if on.iter().all(|pi| pi["attached"] == true) {
+                break;
+            }
+            if Instant::now() > ended_by {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        // The host refuses too when another app shows one of them.
+        if self.request("shutdown", json!({})).is_err() {
+            return;
+        }
+        eprintln!("pi-gpui: {}: replacing the host", self.host);
+        let until = Instant::now() + Duration::from_secs(30);
+        let mut state = self.lock();
+        // The old one says goodbye first; asking too early would reach it.
+        let mut left = !state.ready;
+        while !(left && state.ready) {
+            state.retry_now |= !state.ready;
+            let rest = until.saturating_duration_since(Instant::now());
+            if rest.is_zero() {
+                return;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, rest.min(Duration::from_millis(200)))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+            left |= !state.ready;
         }
     }
 
@@ -712,21 +780,16 @@ impl Machine {
         true
     }
 
-    /// The machine said hello: take over from an old host when it has no
-    /// work, then show every pi of this app again.
+    /// The machine said hello: take over from an old host when no pi runs
+    /// under it, then show every pi of this app again.
     fn introduced(&self, state: &mut State, hello: Answer) -> bool {
         let Ok(facts) = hello else {
             return false;
         };
-        // Idle ones do not count: their sessions are saved and start again.
-        let has_work = facts["pis"].as_array().is_some_and(|pis| {
-            pis.iter().any(|pi| {
-                pi["ended"].is_null()
-                    && (pi["running"] == true
-                        || pi["attached"] == true
-                        || pi["questions"].as_u64() > Some(0))
-            })
-        });
+        // Idle ones count: a session goes on until a person stops it.
+        let has_work = facts["pis"]
+            .as_array()
+            .is_some_and(|pis| pis.iter().any(|pi| pi["ended"].is_null()));
         if facts["version"].as_str() != Some(VERSION) && !has_work {
             eprintln!(
                 "pi-gpui: {}: replacing the host {}",
@@ -846,6 +909,13 @@ fn end_pi(state: &mut State, id: u64, reason: String) {
     }
 }
 
+/// It ended while nobody here could hear of it.
+fn gone(state: &mut State, id: u64) {
+    if let Some(pi) = state.pis.remove(&id) {
+        let _ = pi.events.send(JsonlMessage::Link(LinkChange::Gone));
+    }
+}
+
 fn ended(details: &Value) -> JsonlMessage {
     let code = details["status"]["code"].as_i64().map(|code| code as i32);
     let text = if details["reason"] == "taken" {
@@ -868,12 +938,10 @@ fn shown(state: &mut State, id: u64, answer: Answer) {
         Err(failure) => {
             // The server was restarted, or pi was idle for too long.
             let known = state.pis.get(&id).is_some_and(|pi| pi.there.is_some());
-            let reason = if known && failure.code == "gone" {
-                t!("machine-pi-gone")
-            } else {
-                failure.message
-            };
-            return end_pi(state, id, reason);
+            if known && failure.code == "gone" {
+                return gone(state, id);
+            }
+            return end_pi(state, id, failure.message);
         }
     };
     let Some(there) = answer["pi"].as_u64() else {
@@ -913,6 +981,9 @@ fn shown(state: &mut State, id: u64, answer: Answer) {
     };
     let accepted = answer["accepted"].as_u64().unwrap_or(0);
     let again = pi.there == Some(there);
+    if again && !answer["ended"].is_null() {
+        return gone(state, id);
+    }
     if again {
         confirm(pi, accepted);
     } else {
@@ -1608,13 +1679,39 @@ done
         loop {
             match next(&mut events) {
                 JsonlMessage::Link(LinkChange::Lost(_)) => {}
-                JsonlMessage::Exited { stderr_tail, .. } => {
-                    assert_eq!(stderr_tail, t!("machine-pi-gone"));
-                    break;
-                }
+                JsonlMessage::Link(LinkChange::Gone) => break,
                 _ => panic!("something else"),
             }
         }
+        assert!(process.send("{}".into()).is_err());
+    }
+
+    /// The laptop slept and the host stopped the idle pi meanwhile.
+    #[test]
+    fn a_pi_that_ended_while_away_is_gone() {
+        let Some(home) = server("sleeping") else {
+            return;
+        };
+        let machine = get("sleeping");
+        let (process, mut events) = start(&machine, &home);
+        process.send(r#"{"type":"echo"}"#.into()).unwrap();
+        assert!(matches!(next(&mut events), JsonlMessage::Record(_)));
+        std::fs::write(home.join("refused"), "").unwrap();
+        cut(&home);
+        assert!(matches!(
+            next(&mut events),
+            JsonlMessage::Link(LinkChange::Lost(_))
+        ));
+        let pi = home.join("pi").display().to_string();
+        Command::new("pkill").args(["-f", &pi]).status().unwrap();
+        // Time for the host to notice; else it still counts as running.
+        thread::sleep(Duration::from_secs(1));
+        std::fs::remove_file(home.join("refused")).unwrap();
+        machine.retry();
+        assert!(matches!(
+            next(&mut events),
+            JsonlMessage::Link(LinkChange::Gone)
+        ));
         assert!(process.send("{}".into()).is_err());
     }
 

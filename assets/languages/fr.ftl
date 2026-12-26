@@ -281,10 +281,25 @@ chat-no-models-match = Aucun modèle ne correspond
 chat-thinking-level = Réflexion
 chat-change-model = Changer de modèle
 chat-to-stop = pour arrêter
+# Next to the keys, like "to stop": the message waits until pi is done.
+chat-to-queue = pour mettre en file
 chat-steer-the-run = Guider le travail
+chat-queued-header = En file d’attente ({ $count })
+# After a run was stopped or failed: nothing is sent by itself until then.
+chat-queue-held = En file d’attente ({ $count }), envoi après votre prochain message
+chat-queue-steer-now = Réorienter maintenant
+chat-queue-send-now = Envoyer maintenant
+chat-queue-edit = Modifier le message en file
+chat-queue-remove = Retirer de la file
 chat-send = Envoyer
+chat-bash-already-running = Une commande shell est déjà en cours. Appuyez d’abord sur Échap pour l’arrêter.
+chat-bash-cancelled = Commande annulée.
+chat-bash-exit-code = Terminé avec le code { $code }
+chat-run-shell-command = Exécuter la commande shell
 chat-stop = Arrêter
 chat-compact-context = Compacter le contexte
+chat-attach-files = Joindre des fichiers ou dossiers
+chat-attach-prompt = Joindre
 chat-loading-session-history = Chargement de l’historique de la session…
 chat-ready = Prêt
 chat-empty-hint = Décrivez une tâche ci-dessous. Entrée l’envoie à pi.
@@ -917,6 +932,30 @@ remote-folder-placeholder = Dossier sur cette machine
 remote-folder-title = Ajouter un projet sur { $name }
 # In place of the version in the sidebar; very little room.
 remote-no-pi = pas de pi
+
+# The panel of a machine, opened from its row in the sidebar.
+machine-panel-open = État, sessions et mises à jour de cette machine
+# Under a number: how many pi processes there do this.
+machine-panel-working = En cours
+machine-panel-asking = Vous attendent
+machine-panel-idle = Inactives
+machine-panel-system = Système
+# Since when the machine is on; the value is one of the three times below.
+machine-panel-uptime = Allumée depuis
+# Busy cores on average over the last minute.
+machine-panel-load = Charge
+machine-panel-load-of = { $load } sur { $cores } cœurs
+machine-panel-memory = Mémoire utilisée
+machine-panel-disk-free = Libre sur le disque
+# An amount of memory or disk, like "8 GB of 16 GB".
+machine-panel-of = { $part } sur { $total }
+machine-panel-days = { $days } j { $hours } h
+machine-panel-hours = { $hours } h { $minutes } min
+machine-panel-minutes = { $minutes } min
+machine-panel-check = Rechercher des mises à jour
+machine-panel-reload = Recharger pi
+machine-panel-old-helper = Le programme auxiliaire de cette machine vient d'une version plus ancienne de l'application. Il est remplacé quand vous cliquez sur « Recharger pi » et que rien n'est en cours ici.
+
 remote-not-a-folder = Ce n’est pas un dossier.
 remote-offline-title = Pas de connexion à { $host }
 remote-chip-offline = { $host } : pas de connexion
@@ -930,6 +969,7 @@ remote-upload-too-big = { $file } est trop volumineux. Les fichiers jusqu’à 1
 # Above the message field while the connection is lost.
 remote-chat-offline = Pas de connexion. pi continue de travailler sur { $host } ; reconnexion…
 remote-chat-sending = Envoi
+remote-chat-cut-off = pi s'est arrêté pendant l'absence de connexion, avant d'avoir fini. Dites-lui de continuer.
 
 # $reason is a sentence from below or ssh's own words.
 machine-not-connected = Pas de connexion à { $host } : { $reason }
@@ -958,23 +998,12 @@ settings-mention-color-green = Vert
 settings-mention-color-amber = Ambre
 settings-mention-color-purple = Violet
 settings-mention-color-red = Rouge
-chat-attach-files = Joindre des fichiers ou dossiers
-chat-attach-prompt = Joindre
-chat-bash-already-running = Une commande shell est déjà en cours. Appuyez d’abord sur Échap pour l’arrêter.
-chat-bash-cancelled = Commande annulée.
-chat-bash-exit-code = Terminé avec le code { $code }
 chat-commands-and-skills = Commandes et compétences (/)
 chat-menu-clone = Cloner la session
 chat-menu-copy-last = Copier la dernière réponse
 chat-menu-export-html = Exporter en HTML
 chat-menu-session-info = Informations sur la session
-chat-queue-edit = Modifier le message en file
 chat-queue-followup = Mettre en file d’attente
-chat-queue-remove = Retirer de la file
-chat-queue-send-now = Envoyer maintenant
-chat-queue-steer-now = Réorienter maintenant
-chat-queued-header = En file d’attente ({ $count })
-chat-run-shell-command = Exécuter la commande shell
 chat-shell-mode = Mode shell (!commande)
 chat-shell-placeholder = Exécuter une commande shell dans ce projet…
 chat-steer = Réorienter

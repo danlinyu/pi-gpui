@@ -281,10 +281,25 @@ chat-no-models-match = Nenhum modelo corresponde
 chat-thinking-level = Raciocínio
 chat-change-model = Trocar de modelo
 chat-to-stop = para parar
+# Next to the keys, like "to stop": the message waits until pi is done.
+chat-to-queue = para enfileirar
 chat-steer-the-run = Direcionar o trabalho
+chat-queued-header = Na fila ({ $count })
+# After a run was stopped or failed: nothing is sent by itself until then.
+chat-queue-held = Na fila ({ $count }), envio após sua próxima mensagem
+chat-queue-steer-now = Direcionar agora
+chat-queue-send-now = Enviar agora
+chat-queue-edit = Editar mensagem na fila
+chat-queue-remove = Remover da fila
 chat-send = Enviar
+chat-bash-already-running = Um comando de shell já está em execução. Pressione Esc para pará-lo primeiro.
+chat-bash-cancelled = Comando cancelado.
+chat-bash-exit-code = Finalizado com código { $code }
+chat-run-shell-command = Executar comando de shell
 chat-stop = Parar
 chat-compact-context = Compactar o contexto
+chat-attach-files = Anexar arquivos ou pastas
+chat-attach-prompt = Anexar
 chat-loading-session-history = Carregando o histórico da sessão…
 chat-ready = Pronto
 chat-empty-hint = Descreva uma tarefa abaixo. Enter envia para o pi.
@@ -917,6 +932,30 @@ remote-folder-placeholder = Pasta nessa máquina
 remote-folder-title = Adicionar um projeto em { $name }
 # In place of the version in the sidebar; very little room.
 remote-no-pi = sem pi
+
+# The panel of a machine, opened from its row in the sidebar.
+machine-panel-open = Estado, sessões e atualizações desta máquina
+# Under a number: how many pi processes there do this.
+machine-panel-working = Trabalhando
+machine-panel-asking = Esperam você
+machine-panel-idle = Ociosas
+machine-panel-system = Sistema
+# Since when the machine is on; the value is one of the three times below.
+machine-panel-uptime = Ligada há
+# Busy cores on average over the last minute.
+machine-panel-load = Carga
+machine-panel-load-of = { $load } de { $cores } núcleos
+machine-panel-memory = Memória em uso
+machine-panel-disk-free = Livre no disco
+# An amount of memory or disk, like "8 GB of 16 GB".
+machine-panel-of = { $part } de { $total }
+machine-panel-days = { $days } d { $hours } h
+machine-panel-hours = { $hours } h { $minutes } min
+machine-panel-minutes = { $minutes } min
+machine-panel-check = Buscar atualizações
+machine-panel-reload = Recarregar o pi
+machine-panel-old-helper = O programa auxiliar desta máquina é de uma versão mais antiga do app. Ele é substituído quando você clica em “Recarregar o pi” e nada está trabalhando aqui.
+
 remote-not-a-folder = Isso não é uma pasta.
 remote-offline-title = Sem conexão com { $host }
 remote-chip-offline = { $host }: sem conexão
@@ -930,6 +969,7 @@ remote-upload-too-big = { $file } é grande demais. Arquivos de até 100 MB pode
 # Above the message field while the connection is lost.
 remote-chat-offline = Sem conexão. O pi continua trabalhando em { $host }; conectando novamente…
 remote-chat-sending = Enviando
+remote-chat-cut-off = O pi parou enquanto não havia conexão, antes de terminar. Diga a ele para continuar.
 
 # $reason is a sentence from below or ssh's own words.
 machine-not-connected = Sem conexão com { $host }: { $reason }
@@ -958,23 +998,12 @@ settings-mention-color-green = Verde
 settings-mention-color-amber = Âmbar
 settings-mention-color-purple = Roxo
 settings-mention-color-red = Vermelho
-chat-attach-files = Anexar arquivos ou pastas
-chat-attach-prompt = Anexar
-chat-bash-already-running = Um comando de shell já está em execução. Pressione Esc para pará-lo primeiro.
-chat-bash-cancelled = Comando cancelado.
-chat-bash-exit-code = Finalizado com código { $code }
 chat-commands-and-skills = Comandos e habilidades (/)
 chat-menu-clone = Clonar sessão
 chat-menu-copy-last = Copiar última resposta
 chat-menu-export-html = Exportar HTML
 chat-menu-session-info = Informações da sessão
-chat-queue-edit = Editar mensagem na fila
 chat-queue-followup = Adicionar à fila
-chat-queue-remove = Remover da fila
-chat-queue-send-now = Enviar agora
-chat-queue-steer-now = Direcionar agora
-chat-queued-header = Na fila ({ $count })
-chat-run-shell-command = Executar comando de shell
 chat-shell-mode = Modo shell (!comando)
 chat-shell-placeholder = Executar um comando de shell neste projeto…
 chat-steer = Direcionar

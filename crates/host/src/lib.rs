@@ -19,3 +19,5 @@ pub mod daemon;
 pub mod files;
 #[cfg(unix)]
 pub mod start;
+#[cfg(unix)]
+pub mod status;

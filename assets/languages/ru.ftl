@@ -283,10 +283,25 @@ chat-no-models-match = Подходящих моделей нет
 chat-thinking-level = Размышление
 chat-change-model = Сменить модель
 chat-to-stop = остановить
+# Next to the keys, like "to stop": the message waits until pi is done.
+chat-to-queue = в очередь
 chat-steer-the-run = Скорректировать работу
+chat-queued-header = В очереди ({ $count })
+# After a run was stopped or failed: nothing is sent by itself until then.
+chat-queue-held = В очереди ({ $count }), уйдут после вашего следующего сообщения
+chat-queue-steer-now = Направить сейчас
+chat-queue-send-now = Отправить сейчас
+chat-queue-edit = Изменить сообщение в очереди
+chat-queue-remove = Убрать из очереди
 chat-send = Отправить
+chat-bash-already-running = Команда оболочки уже выполняется. Сначала нажмите Esc, чтобы остановить её.
+chat-bash-cancelled = Команда отменена.
+chat-bash-exit-code = Завершено с кодом { $code }
+chat-run-shell-command = Выполнить команду оболочки
 chat-stop = Остановить
 chat-compact-context = Сжать контекст
+chat-attach-files = Прикрепить файлы или папки
+chat-attach-prompt = Прикрепить
 chat-loading-session-history = Загрузка истории сессии…
 chat-ready = Готово
 chat-empty-hint = Опишите задачу ниже. Enter отправит её pi.
@@ -932,6 +947,30 @@ remote-folder-placeholder = Папка на той машине
 remote-folder-title = Добавить проект на { $name }
 # In place of the version in the sidebar; very little room.
 remote-no-pi = нет pi
+
+# The panel of a machine, opened from its row in the sidebar.
+machine-panel-open = Состояние, сессии и обновления этой машины
+# Under a number: how many pi processes there do this.
+machine-panel-working = Работают
+machine-panel-asking = Ждут вас
+machine-panel-idle = Простаивают
+machine-panel-system = Система
+# Since when the machine is on; the value is one of the three times below.
+machine-panel-uptime = Работает уже
+# Busy cores on average over the last minute.
+machine-panel-load = Нагрузка
+machine-panel-load-of = { $load } из { $cores } ядер
+machine-panel-memory = Занято памяти
+machine-panel-disk-free = Свободно на диске
+# An amount of memory or disk, like "8 GB of 16 GB".
+machine-panel-of = { $part } из { $total }
+machine-panel-days = { $days } д { $hours } ч
+machine-panel-hours = { $hours } ч { $minutes } мин
+machine-panel-minutes = { $minutes } мин
+machine-panel-check = Проверить обновления
+machine-panel-reload = Перезагрузить pi
+machine-panel-old-helper = Вспомогательная программа на этой машине от более старой версии приложения. Она заменится, когда вы нажмёте «Перезагрузить pi» и здесь ничего не будет работать.
+
 remote-not-a-folder = Это не папка.
 remote-offline-title = Нет связи с { $host }
 remote-chip-offline = { $host }: нет связи
@@ -945,6 +984,7 @@ remote-upload-too-big = { $file } слишком большой. На другу
 # Above the message field while the connection is lost.
 remote-chat-offline = Нет связи. pi продолжает работать на { $host }; подключаемся снова…
 remote-chat-sending = Отправка
+remote-chat-cut-off = pi остановился, пока не было соединения, и не успел закончить. Скажите ему продолжать.
 
 # $reason is a sentence from below or ssh's own words.
 machine-not-connected = Нет связи с { $host }: { $reason }
@@ -973,23 +1013,12 @@ settings-mention-color-green = Зелёный
 settings-mention-color-amber = Янтарный
 settings-mention-color-purple = Фиолетовый
 settings-mention-color-red = Красный
-chat-attach-files = Прикрепить файлы или папки
-chat-attach-prompt = Прикрепить
-chat-bash-already-running = Команда оболочки уже выполняется. Сначала нажмите Esc, чтобы остановить её.
-chat-bash-cancelled = Команда отменена.
-chat-bash-exit-code = Завершено с кодом { $code }
 chat-commands-and-skills = Команды и навыки (/)
 chat-menu-clone = Клонировать сессию
 chat-menu-copy-last = Скопировать последний ответ
 chat-menu-export-html = Экспортировать HTML
 chat-menu-session-info = Сведения о сессии
-chat-queue-edit = Изменить сообщение в очереди
 chat-queue-followup = Поставить в очередь
-chat-queue-remove = Убрать из очереди
-chat-queue-send-now = Отправить сейчас
-chat-queue-steer-now = Направить сейчас
-chat-queued-header = В очереди ({ $count })
-chat-run-shell-command = Выполнить команду оболочки
 chat-shell-mode = Режим оболочки (!команда)
 chat-shell-placeholder = Выполнить команду оболочки в этом проекте…
 chat-steer = Направить

@@ -37,6 +37,7 @@ pub fn answer(method: &str, params: &Value, cancel: &AtomicBool) -> Result<Value
         "which" => Ok(json!({ "path": which(params["name"].as_str().unwrap_or_default()) })),
         "sessions.list" => list_sessions(params),
         "sessions.search" => search(params, cancel),
+        "machine.status" => Ok(crate::status::status()),
         _ => Err(Failure::new(
             "unknown_method",
             format!("this host does not know {method}"),

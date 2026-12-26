@@ -61,6 +61,7 @@ Plugins can draw live views inside tool calls, in any language. [This one](examp
 
 - Projects and their pi sessions in a sidebar. Every open session runs its own pi, so switching never stops work.
 - Slash commands: pi's extension commands, prompt templates and skills, plus `/compact`, `/tree`, `/fork`, `/clone`, `/model`, `/new`, `/name`, `/session`, `/copy`, `/export`.
+- Shell commands from the message field, as in pi's terminal: `!command` runs in the project and pi sees its output with your next message, `!!command` keeps it to yourself.
 - Skills anywhere in a message, and several at once: type `/` in the middle of a sentence to pick one. pi itself loads a skill only from `/skill:name` at the very start; for the others the app puts their instructions before your message, the same way.
 - Side panels like Zed's docks: projects on the left; the project's files (colored by git status) and its git changes in a floating panel on the right. Right-click a panel's tab to move it to the other side; drag a panel's edge to resize it.
 - Read-only file tabs from the Files panel: text with syntax colors and line numbers, Markdown with a Source/Preview toggle, and images or SVGs. Long lines wrap; switch Wrap off to scroll them sideways instead. A line under the tab shows the file size, the number of lines and characters and the line endings, or the size of an image. A tab reloads when the file changes on disk, and "Open in editor" is still there. Files named in the chat open the same way: click an `@file` mention or the path of a `read`, `write` or `edit` call, which goes to the line it read or changed; a folder is shown in the file manager. File tabs open in the main tab bar or, with "Side pane" in Settings, in a pane beside the chat; drag its edge to resize it. `⌘F` finds text in a file tab, with the same keys as find in the chat. Lines changed since the last commit are marked beside their numbers: green for added, yellow for changed, red where lines were deleted. `⌘F8` and `⌘⇧F8`, or a click on the count under the file, go from change to change.
@@ -68,7 +69,7 @@ Plugins can draw live views inside tool calls, in any language. [This one](examp
 - Find in the open session (`⌘F`): every match is marked, `↩` and `⇧↩` (or `⌘G` and `⌘⇧G`) step through them and scroll to each one. With text selected, `⌘F` looks for that text, here and in file tabs.
 - Search every session of every project (`⌘⇧F`), like Zed's project search: plain text or a regular expression, match case and whole words. Matching lines are grouped by session; `↩` or a click opens the session at that line. Your messages and pi's answers are searched, tool output is not.
 - Type `@` in the message field to pick a file or folder of the project, like in pi's terminal. The message gets `@path` as text and pi reads the file with its tools. Picking a folder lets you keep typing inside it; a picked file is one unit, like a chip, so Backspace deletes it whole.
-- Paste or drop files and images into the message field. They show up as chips in the text (hover an image to preview it) and are sent as paths, like in pi's terminal: a pasted image is saved to `$TMPDIR/pi-clipboard-*.png`, a file gets a temporary link. Images in messages and tool results are shown in the transcript.
+- Paste, drop or pick (`+`) files and images into the message field. They show up as chips in the text (hover an image to preview it) and are sent as paths, like in pi's terminal: a pasted image is saved to `$TMPDIR/pi-clipboard-*.png`, a file gets a temporary link. Images in messages and tool results are shown in the transcript.
 - A message you have not sent stays with its session: it is there again, chips included, when you come back after closing the session or quitting the app. If the app quits before the first message of a new session, the next new session in that project continues the text.
 - Fork from any message, or go back to it in the same session: hover a message for both buttons. Going back to your message puts it in the message field to edit; going back to an answer continues after it. It is `/tree` in one click, and the branch you leave stays in the tree.
 - Copy a whole chat message: hover it and click the copy button at its top right, next to the time. Your messages are copied as text without attachments; pi's answers are copied as Markdown.
@@ -109,6 +110,7 @@ Plugins can draw live views inside tool calls, in any language. [This one](examp
 | `⌘⇧M` | Model and thinking level |
 | `⌘⇧E` | Expand or collapse step details |
 | `↩` / `⇧↩` | Send / new line (sending while pi works steers it) |
+| `⌥↩` | While pi works: queue the message, it is sent when pi is done. Queued messages can be edited, removed or sent at once above the message field |
 | `↑` / `↓` | In an empty message field, step through your earlier messages in this session, as in pi's terminal |
 | `Esc` | Stop the run |
 | `/` | Command menu |
@@ -163,7 +165,7 @@ Every open session still runs its own pi. Setups are listed under **Settings →
 
 The agent folder is passed to pi as `PI_CODING_AGENT_DIR`, so `pi --agent-dir ~/.pi/work` in a terminal sees the same accounts and sessions. A project keeps its old sessions in the list when it moves to another setup; new sessions are saved in the agent folder of its current setup.
 
-Reloading is per project: `⌘⇧R` and the button on the project row restart the open sessions of that project with a freshly checked pi of its setup. `⌥⌘R` (File → Reload All Sessions) does it for every project, here and on other machines.
+Reloading is per project: `⌘⇧R` and the button on the project row restart the open sessions of that project with a freshly checked pi of its setup. `⌥⌘R` (File → Reload All Sessions) does it for every project, here and on other machines. For a single session, use Reload in its menu in the sidebar.
 
 Two Claude subscriptions, for example: make a setup for each with its own agent folder, then log each one in, either in a terminal
 

@@ -52,6 +52,9 @@ pub enum LinkChange {
     Back,
     /// Too much happened in between: read the session again.
     Missed,
+    /// Back, but that pi ended in between: idle for too long, or its machine
+    /// was restarted. The last message.
+    Gone,
 }
 
 /// A child process that speaks line-delimited JSON on stdin/stdout. Dropping
