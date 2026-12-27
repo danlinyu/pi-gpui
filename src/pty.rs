@@ -215,7 +215,7 @@ mod windows_impl {
     use std::os::windows::io::{FromRawHandle, RawHandle};
     use std::path::Path;
 
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows::Win32::System::Console::{
         COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
     };
@@ -224,7 +224,7 @@ mod windows_impl {
         CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
         EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
         LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
-        STARTUPINFOEXW, UpdateProcThreadAttribute,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
     };
     use windows::core::{PCWSTR, PWSTR};
 
@@ -341,6 +341,12 @@ mod windows_impl {
         let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.lpAttributeList = attributes.list;
+        // No handles of ours: with an output that goes to a file or a pipe
+        // the child would write there instead of into its console.
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = INVALID_HANDLE_VALUE;
+        startup.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
+        startup.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
 
         // SAFETY: the command line is null-terminated and mutable, the
         // environment block is null-terminated, and every out-pointer is valid
@@ -433,7 +439,10 @@ mod windows_impl {
                             list,
                             0,
                             PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
-                            Some(&console as *const HPCON as *const std::ffi::c_void),
+                            // The handle itself, not a pointer to it. With a
+                            // pointer the child starts without this console
+                            // and nothing it prints arrives.
+                            Some(console.0 as *const std::ffi::c_void),
                             size_of::<HPCON>(),
                             None,
                             None,

@@ -115,6 +115,32 @@ pub fn read_from(path: &Path, offset: u64, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Replaces what is in a file, as Zed saves one: the file itself stays, with
+/// its owner, rights and links. For files a person edits, not for big ones.
+pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let Some((host, there)) = remote_path::split(path) else {
+        return std::fs::write(path, bytes);
+    };
+    // With two requests every version of the host program has.
+    let machine = machine::get(host);
+    let copy = machine.upload("edited", bytes)?;
+    let written = run(
+        host,
+        json!({
+            "program": "/bin/sh",
+            "args": ["-c", "cat < \"$1\" > \"$2\" && rm -f \"$1\"", "sh", copy, there],
+        }),
+    )?;
+    if written.success {
+        return Ok(());
+    }
+    let reason = String::from_utf8_lossy(&written.stderr).trim().to_string();
+    Err(Error::other(match reason.is_empty() {
+        true => written.status,
+        false => reason,
+    }))
+}
+
 /// The whole file, for small ones like settings.
 pub fn read_to_string(path: &Path) -> Result<String> {
     String::from_utf8(read(path, 8 * 1024 * 1024)?)

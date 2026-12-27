@@ -193,6 +193,29 @@ impl LoginProcess {
         let child = Arc::new(Mutex::new(child));
         let (sender, receiver) = mpsc::unbounded();
         let waiter = child.clone();
+        let exited = sender.clone();
+        let wait = move || {
+            let code = loop {
+                match waiter.lock().unwrap().try_wait() {
+                    crate::pty::Status::Exited(code) => break code,
+                    crate::pty::Status::Running => {}
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            if cfg!(target_os = "windows") {
+                // The last lines are still on their way.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            exited.unbounded_send(LoginEvent::Exited(code)).ok();
+        };
+        // On Windows reading ends only when the console is closed, long after
+        // pi is gone, so somebody else watches pi.
+        let wait = if cfg!(target_os = "windows") {
+            std::thread::spawn(wait);
+            None
+        } else {
+            Some(wait)
+        };
         std::thread::spawn(move || {
             let mut reader = reader;
             let mut buffer = [0u8; 4096];
@@ -209,14 +232,9 @@ impl LoginProcess {
                     }
                 }
             }
-            let code = loop {
-                match waiter.lock().unwrap().try_wait() {
-                    crate::pty::Status::Exited(code) => break code,
-                    crate::pty::Status::Running => {}
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            };
-            sender.unbounded_send(LoginEvent::Exited(code)).ok();
+            if let Some(wait) = wait {
+                wait();
+            }
         });
         Ok((
             Self {
@@ -410,6 +428,74 @@ mod tests {
         );
         assert_eq!(transcript.lines[3], "Exchanging...");
         assert_eq!(transcript.question(), None);
+    }
+
+    #[test]
+    fn a_login_asks_and_ends() {
+        use futures::StreamExt as _;
+
+        let folder = std::env::temp_dir().join(format!("pi-gpui-login-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (name, script) = if cfg!(target_os = "windows") {
+            (
+                "pi.cmd",
+                "@echo off\r\nset /p KEY=Enter API key: \r\necho Saved %KEY%\r\n",
+            )
+        } else {
+            (
+                "pi",
+                "#!/bin/sh\nprintf 'Enter API key: '\nread KEY\necho \"Saved $KEY\"\n",
+            )
+        };
+        let executable = folder.join(name);
+        std::fs::write(&executable, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&executable, mode).unwrap();
+        }
+        let installation = Installation {
+            executable,
+            version: crate::pi::TESTED_PI,
+            launch: Default::default(),
+        };
+        let (mut login, mut events) = LoginProcess::start(&installation, "demo", true).unwrap();
+        // Fails instead of waiting for ever.
+        let child = login.child.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            child.lock().unwrap().kill();
+        });
+        let mut transcript = Transcript::default();
+        let mut raw = Vec::new();
+        let mut answered = false;
+        let code = loop {
+            match futures::executor::block_on(events.next()).expect("an end") {
+                LoginEvent::Output(bytes) => {
+                    raw.extend_from_slice(&bytes);
+                    transcript.feed(&bytes);
+                    if !answered && transcript.question() == Some("Enter API key:") {
+                        answered = true;
+                        login.answer("sk-123").unwrap();
+                        transcript.answered("sk-123", true);
+                    }
+                }
+                LoginEvent::Exited(code) => break code,
+            }
+        };
+        let raw = String::from_utf8_lossy(&raw);
+        assert!(answered, "no question in {raw:?}");
+        assert_eq!(code, Some(0), "{raw:?}");
+        assert!(
+            transcript
+                .lines
+                .iter()
+                .any(|line| line.trim() == "Saved sk-123"),
+            "{:?} from {raw:?}",
+            transcript.lines
+        );
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

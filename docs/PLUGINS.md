@@ -146,6 +146,24 @@ For a tool whose code you don't control, a plugin can say where its calls keep s
 
 `field` starts with `args.` (the call's arguments) or `details.` (its result's `details`) and walks through arrays, so `details.results.sessionFile` takes `sessionFile` from every item of `results`. Both ways work for calls in a running session and in history.
 
+### Plan limits
+
+The app shows how much of a subscription is used, in the bar at the bottom and in the context popover. It knows this only for providers that say so in the headers of their answers. A pi extension can report it for the others:
+
+```ts
+ctx.ui.setStatus("pi-gpui:limits", JSON.stringify({
+  provider: ctx.model.provider,
+  limits: [
+    { windowMinutes: 300, usedPercent: 12, resetsAt: 1798300800000 },
+    { windowMinutes: 0, usedPercent: 40, label: "Credits" },
+  ],
+}));
+```
+
+`windowMinutes` is the length of the window (300 is shown as "5h", 10080 as "Weekly"), `usedPercent` goes from 0 to 100, `resetsAt` is optional and in Unix milliseconds. `label` replaces the name made from the window; give one when there is no window and `windowMinutes` is 0. The limits are shown while a model of `provider` is selected, in place of the ones from the headers. Each report replaces the one before; an empty `limits` goes back to the headers.
+
+The [Usage limits plugin](../examples/plugins/usage-limits) is a complete example. It asks the providers with the login pi has, which the app itself never does.
+
 ### Settings
 
 A plugin declares its settings in the manifest; the Settings page shows them in a group named after the plugin, and settings.json stores them as top-level `"<plugin id>.<key>"` values (`"remote-mcp.port": 7319`), so they can be edited by hand like any other setting.

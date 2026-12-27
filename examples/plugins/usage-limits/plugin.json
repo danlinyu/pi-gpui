@@ -1,0 +1,9 @@
+{
+  "id": "usage-limits",
+  "name": "Usage limits",
+  "version": "0.1.0",
+  "protocol": 1,
+  "contributes": {
+    "piExtensions": ["./pi-extension.ts"]
+  }
+}

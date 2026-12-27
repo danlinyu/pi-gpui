@@ -81,8 +81,13 @@ mod tests {
         ),
         (
             "src/text_input.rs",
+            ".text_size(font_size)",
+            "ui_px, or the code editor with buffer_font_size",
+        ),
+        (
+            "src/text_input.rs",
             ".line_height(line_height)",
-            "ui_px(LINE_HEIGHT, cx)",
+            "ui_px(LINE_HEIGHT, cx), or the code editor's buffer_line_height",
         ),
         (
             "src/text_input.rs",

@@ -1,11 +1,13 @@
-//! Unsent text of the message field, per session (`drafts.json` in the app
-//! data folder), so it is still there after closing the session or the app.
+//! Unsent text of the message field, per session, and unsaved edits of files
+//! (`drafts.json` in the app data folder), so they are still there after
+//! closing the session or the app.
 //!
 //! The file is a list with the oldest draft first:
 //! `[{"session": "/….jsonl", "text": "…", "attachments": […]}]`. The text of a
 //! new session has `"project"` and `"setup"` instead of `"session"`: pi writes
 //! a session file with the first message, so until then there is nothing to
-//! open again. The next new session in that project continues it.
+//! open again. The next new session in that project continues it. Edits have
+//! `"file"` and `"disk"`, which tells whether the file is still the same.
 
 use std::fs;
 use std::io::Write as _;
@@ -84,6 +86,16 @@ pub enum Owner {
         setup: SetupKey,
         tab: Option<String>,
     },
+    /// Unsaved edits of this file, and a fingerprint of the file they
+    /// started from.
+    File { path: PathBuf, disk: String },
+}
+
+/// Edits of a file that are not saved.
+pub struct FileEdits {
+    pub text: SharedString,
+    /// Fingerprint of the file they started from.
+    pub disk: String,
 }
 
 impl Owner {
@@ -170,6 +182,55 @@ pub fn set(owner: &Owner, draft: Draft, cx: &mut App) {
         }
     })
     .detach();
+}
+
+pub fn file_edits(file: &Path, cx: &App) -> Option<FileEdits> {
+    let store = cx.global::<DraftStore>();
+    store.drafts.iter().find_map(|(owner, draft)| match owner {
+        Owner::File { path, disk } if path == file => Some(FileEdits {
+            text: draft.text.clone(),
+            disk: disk.clone(),
+        }),
+        _ => None,
+    })
+}
+
+/// The files with unsaved edits, the ones edited last at the end.
+pub fn edited_files(cx: &App) -> Vec<PathBuf> {
+    let store = cx.global::<DraftStore>();
+    let owners = store.drafts.iter().map(|(owner, _)| owner);
+    owners
+        .filter_map(|owner| match owner {
+            Owner::File { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Keeps the edits of a file; `None` when they are saved or not wanted.
+pub fn set_file_edits(file: &Path, edits: Option<FileEdits>, cx: &mut App) {
+    let disk = edits.as_ref().map(|edits| edits.disk.as_str());
+    let old = cx
+        .global::<DraftStore>()
+        .drafts
+        .iter()
+        .find_map(|(owner, _)| {
+            let Owner::File { path, disk: old } = owner else {
+                return None;
+            };
+            (path == file && Some(old.as_str()) != disk).then(|| owner.clone())
+        });
+    if let Some(old) = old {
+        remove(&old, cx);
+    }
+    if let Some(FileEdits { text, disk }) = edits {
+        let path = file.to_path_buf();
+        let draft = Draft {
+            text,
+            attachments: Vec::new(),
+        };
+        set(&Owner::File { path, disk }, draft, cx);
+    }
 }
 
 pub fn remove(owner: &Owner, cx: &mut App) {
@@ -260,6 +321,10 @@ fn write(path: &Path, drafts: &Drafts) -> Result<(), String> {
                 entry["project"] = json!(project.to_string_lossy());
                 entry["setup"] = json!(setup.as_ref().map(|name| name.as_ref()));
             }
+            Owner::File { path, disk } => {
+                entry["file"] = json!(path.to_string_lossy());
+                entry["disk"] = json!(disk);
+            }
         }
         entry
     }));
@@ -299,6 +364,11 @@ fn load(path: &Path) -> Drafts {
                 project: project.into(),
                 setup: entry["setup"].as_str().map(|name| name.to_string().into()),
                 tab: None,
+            }
+        } else if let Some(path) = entry["file"].as_str() {
+            Owner::File {
+                path: path.into(),
+                disk: entry["disk"].as_str().unwrap_or_default().to_string(),
             }
         } else {
             continue;

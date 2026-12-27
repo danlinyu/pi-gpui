@@ -628,8 +628,7 @@ impl ChatView {
         let stats = self.usage_stats.as_ref()?;
         let colors = cx.theme().colors.clone();
         let fraction = stats.context_fraction().unwrap_or(0.);
-        let compact_at = self.compact_at_fraction();
-        let fill = if compact_at.is_some_and(|at| fraction >= at - 0.05) || fraction >= 0.9 {
+        let fill = if self.context_is_short(fraction) {
             colors.warning
         } else {
             colors.text_muted
@@ -721,6 +720,13 @@ impl ChatView {
         let window = self.usage_stats.as_ref()?.context_window?;
         let reserve = self.compaction_reserve?;
         (window > reserve).then(|| (window - reserve) as f32 / window as f32)
+    }
+
+    pub(super) fn context_is_short(&self, used: f32) -> bool {
+        used >= 0.9
+            || self
+                .compact_at_fraction()
+                .is_some_and(|at| used >= at - 0.05)
     }
 
     fn render_usage_popover(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -818,9 +824,10 @@ impl ChatView {
         }
 
         // Plan limits.
-        if !extra.limits.is_empty() {
+        let limits = self.plan_limits();
+        if !limits.is_empty() {
             let mut children = vec![title(t!("chat-plan-limits"))];
-            for limit in &extra.limits {
+            for limit in limits {
                 let resets = limit
                     .resets_at
                     .map(|at| {
@@ -836,7 +843,7 @@ impl ChatView {
                     t!(
                         "chat-limit-used",
                         percent = format!("{:.0}", limit.used_percent),
-                        limit = limit.display_name()
+                        limit = limit.name()
                     ),
                     resets,
                 ));

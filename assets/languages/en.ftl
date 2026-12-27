@@ -313,7 +313,8 @@ chat-attach-files = Attach files or folders
 chat-attach-prompt = Attach
 chat-loading-session-history = Loading session history…
 chat-ready = Ready
-chat-empty-hint = Describe a task below. Enter sends it to pi.
+# $key is the key that sends, like "Enter" or "⌘↩".
+chat-empty-hint = Describe a task below. { $key } sends it to pi.
 chat-provider-error = Provider error
 chat-response-interrupted = Response interrupted.
 chat-hide-output = Hide output
@@ -585,6 +586,18 @@ changes-title = Working tree against HEAD
 changes-refresh = Refresh
 changes-could-not-run-git = could not run git: { $error }
 changes-git-exited-with = git exited with { $status }
+changes-review-add-comment = Add review comment on this line
+changes-review-clear = Clear all review comments
+changes-review-comment-placeholder = Write a review comment for the agent…
+changes-review-count =
+    { $count ->
+        [one] 1 review comment
+       *[other] { $count } review comments
+    }
+changes-review-delete = Delete comment
+changes-review-edit = Edit comment
+changes-review-save = Save
+changes-review-send = Send to agent
 
 ## The Files panel
 
@@ -612,6 +625,22 @@ file-source = Source
 file-wrap = Wrap
 file-wrap-hint-on = Long lines wrap
 file-wrap-hint-off = Long lines scroll sideways
+file-edit = Edit
+file-edit-hint = Edit this file
+file-edit-too-large = Files over 100 KB cannot be edited here
+file-edit-not-utf8 = Only UTF-8 text can be edited here
+file-edit-done = Done
+file-save = Save
+file-save-hint = Save the file
+file-save-failed = Could not save: { $error }
+file-unsaved = Unsaved edits
+file-disk-changed = The file changed on disk since you started editing it.
+file-disk-gone = The file was deleted on disk. Your text is still here.
+file-disk-load = Load the File
+file-disk-overwrite = Overwrite
+file-close-dirty-question = Save the changes to { $name }?
+file-close-dirty-about = They will be lost if you don't save them.
+file-close-discard = Don't Save
 file-changes-count = ±{ $count }
 file-changes-count-hint = Jump to the next change since HEAD
 file-find-placeholder = Find in this file…
@@ -690,6 +719,13 @@ settings-file-tabs = File tabs
 settings-file-tabs-about = Where files from the Files panel open.
 settings-file-tabs-tabs = Tabs
 settings-file-tabs-pane = Side pane
+settings-send-key = Send messages with
+settings-send-key-about = "As in pi" takes the keys from keybindings.json in pi's folder. With the key combination, Enter alone starts a new line.
+settings-send-key-pi = As in pi
+settings-status-bar = Status bar
+settings-status-bar-about = The bar at the bottom with the model, its context and the limits of your plan.
+settings-status-bar-show = Show
+settings-status-bar-hide = Hide
 settings-fonts = Fonts
 settings-interface-font = Interface font
 settings-interface-font-about = Font family of the whole interface. ".SystemUIFont" is the system font.
@@ -882,6 +918,16 @@ until-hours = { $hours } hr { $minutes } min
 until-days = { $days } d { $hours } h
 # The limits of a subscription plan.
 limit-weekly = weekly limit
+limit-monthly = monthly limit
+# In the bar at the bottom of the window; very little room.
+status-limit-monthly = Monthly
+status-limit-weekly = Weekly
+status-limit-daily = Daily
+status-limit-hours = { $hours }h
+status-usage-context = Context { $percent }%
+# In place of the cost: the model runs on this computer.
+status-usage-local = Local
+status-usage-tooltip = Click for the details
 limit-daily = daily limit
 limit-hours = { $hours }-hour limit
 limit-minutes = { $minutes }-minute limit
@@ -1129,16 +1175,9 @@ worktree-removed = Removed worktree { $branch }.
 worktree-stop-before-remove = Stop running sessions in this worktree before removing it.
 worktree-view-changes = Open Changes panel
 status-usage-unlimited = Unlimited
-status-usage-local = Local
 status-usage-unlimited-local = Unlimited (local)
-status-usage-context = Context { $percent }%
 status-usage-tokens = { $tokens } tok
-status-usage-tooltip = Model usage — click for details
-limit-monthly = monthly limit
 limit-quota = quota limit
-status-limit-monthly = Monthly
-status-limit-weekly = Weekly
-status-limit-daily = Daily
 status-limit-quota = Quota
 changes-branch-none = No branch commits ahead of { $base }.
 changes-ci-failed = { $count } failed
@@ -1157,18 +1196,6 @@ changes-push = Push
 changes-push-ahead-behind = Push branch ({ $ahead } ahead, { $behind } behind)
 changes-push-tooltip = Push committed changes to remote
 changes-pushed-branch = Pushed { $branch }
-changes-review-add-comment = Add review comment on this line
-changes-review-clear = Clear all review comments
-changes-review-comment-placeholder = Write a review comment for the agent…
-changes-review-count =
-    { $count ->
-        [one] 1 review comment
-       *[other] { $count } review comments
-    }
-changes-review-delete = Delete comment
-changes-review-edit = Edit comment
-changes-review-save = Save
-changes-review-send = Send to agent
 changes-scope-branch = Branch
 changes-scope-branch-tooltip = Show all branch commits vs { $base }
 changes-scope-working = Working

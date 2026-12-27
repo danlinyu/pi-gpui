@@ -12,16 +12,18 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AvailableSpace, Bounds, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollHandle,
-    SharedString, Style, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    ScrollHandle, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
 use crate::attachments::{self, Attachment, AttachmentKind};
 use crate::drafts::Draft;
 use crate::ui::{ActiveTheme as _, ui_px};
+
+pub mod editor;
 
 pub const KEY_CONTEXT: &str = "TextInput";
 /// Height of a line of the field at interface scale 1.
@@ -225,6 +227,8 @@ pub(crate) struct TextLayout {
     /// For a masked field: the real text. The shaped lines hold one
     /// `MASK_CHAR` per character, so offsets are mapped between the two.
     masked: Option<SharedString>,
+    /// For the editor: its tabs, drawn as spaces.
+    tabs: editor::Tabs,
 }
 
 impl TextLayout {
@@ -243,7 +247,7 @@ impl TextLayout {
                     .map_or(0, |prefix| prefix.chars().count())
                     * MASK_CHAR.len_utf8()
             }
-            None => offset,
+            None => self.tabs.shown(offset),
         }
     }
 
@@ -254,7 +258,7 @@ impl TextLayout {
                 .char_indices()
                 .nth(offset / MASK_CHAR.len_utf8())
                 .map_or(content.len(), |(index, _)| index),
-            None => offset,
+            None => self.tabs.real(offset),
         }
     }
 
@@ -275,6 +279,7 @@ impl TextLayout {
             line_height,
             height: top.max(line_height),
             masked: None,
+            tabs: editor::Tabs::default(),
         }
     }
 
@@ -340,6 +345,10 @@ pub struct TextInput {
     content: SharedString,
     placeholder: SharedString,
     single_line: bool,
+    /// Key contexts beside `KEY_CONTEXT`, for keys that only work here.
+    more_context: SharedString,
+    /// The field is a code editor.
+    editor: Option<editor::Editor>,
     /// Shows a dot per character (passwords, keys); copy and cut do nothing.
     masked: bool,
     /// Up and Down go to the parent even in a multi-line field (e.g. while a
@@ -394,6 +403,8 @@ impl TextInput {
             content: SharedString::default(),
             placeholder: placeholder.into(),
             single_line: false,
+            more_context: SharedString::default(),
+            editor: None,
             masked: false,
             vertical_passthrough: false,
             edge_passthrough: false,
@@ -682,7 +693,14 @@ impl TextInput {
 
     /// Multi-line fields wrap; so do masked ones, so a long key stays visible as dots.
     fn wraps(&self) -> bool {
-        !self.single_line || self.masked
+        match &self.editor {
+            Some(editor) => editor.wrap,
+            None => !self.single_line || self.masked,
+        }
+    }
+
+    pub fn set_more_context(&mut self, context: impl Into<SharedString>) {
+        self.more_context = context.into();
     }
 
     pub fn set_vertical_passthrough(&mut self, passthrough: bool) {
@@ -822,13 +840,9 @@ impl TextInput {
     /// Replaces `range` with `text` and puts the cursor after it. Returns the end offset.
     fn replace(&mut self, range: Range<usize>, text: &str) -> usize {
         let range = self.clamp_range(range);
-        self.content = format!(
-            "{}{}{}",
-            &self.content[..range.start],
-            text,
-            &self.content[range.end..]
-        )
-        .into();
+        let old = self.content.clone();
+        self.content = format!("{}{text}{}", &old[..range.start], &old[range.end..]).into();
+        self.move_spans(&old);
         let end = range.start + text.len();
         self.select_range(end..end, false);
         self.marked_range = None;
@@ -871,7 +885,8 @@ impl TextInput {
     }
 
     fn restore(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
-        self.content = snapshot.content;
+        let old = std::mem::replace(&mut self.content, snapshot.content);
+        self.move_spans(&old);
         let selection = snapshot.selection.start.min(self.content.len())
             ..snapshot.selection.end.min(self.content.len());
         self.select_range(selection, false);
@@ -1462,13 +1477,9 @@ impl EntityInputHandler for TextInput {
         let range = self.clamp_range(range);
         self.record_undo(EditKind::Typing);
 
-        self.content = format!(
-            "{}{}{}",
-            &self.content[..range.start],
-            new_text,
-            &self.content[range.end..]
-        )
-        .into();
+        let old = self.content.clone();
+        self.content = format!("{}{}{}", &old[..range.start], new_text, &old[range.end..]).into();
+        self.move_spans(&old);
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
         if had_marked && self.marked_range.is_none() {
@@ -1528,6 +1539,37 @@ struct PrepaintState {
     mention_pills: Vec<PaintQuad>,
 }
 
+/// Room for the line numbers of the editor, 0 in other fields.
+fn gutter_width(input: &TextInput, window: &Window) -> Pixels {
+    if input.editor.is_none() {
+        return px(0.);
+    }
+    let lines = input.content.matches('\n').count() + 1;
+    let digits = lines.to_string().len();
+    line_number(digits, 0, Hsla::default(), window).map_or(px(0.), |line| line.width())
+        + px(editor::PADDING + editor::GUTTER_GAP)
+}
+
+/// A line number, or as many zeros as `digits`, to measure them.
+fn line_number(digits: usize, number: usize, color: Hsla, window: &Window) -> Option<WrappedLine> {
+    let style = window.text_style();
+    let text = format!("{number:0digits$}");
+    let run = TextRun {
+        len: text.len(),
+        font: style.font(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = style.font_size.to_pixels(window.rem_size());
+    let lines = window
+        .text_system()
+        .shape_text(text.into(), size, &[run], None, None)
+        .ok()?;
+    lines.into_iter().next()
+}
+
 impl TextElement {
     /// The text to shape (content or placeholder) and its style runs.
     fn text_and_runs(&self, window: &Window, cx: &App) -> (SharedString, Vec<TextRun>) {
@@ -1552,6 +1594,9 @@ impl TextElement {
             underline: None,
             strikethrough: None,
         };
+        if let Some(editor) = &input.editor {
+            return input.editor_text(editor, run);
+        }
         let chips = if input.content.is_empty() || input.masked {
             Vec::new()
         } else {
@@ -1650,11 +1695,19 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let (text, runs) = self.text_and_runs(window, cx);
-        let wrap = self.input.read(cx).wraps();
+        let input = self.input.read(cx);
+        let wrap = input.wraps();
+        let gutter = gutter_width(input, window);
+        let scrolls_sideways = input.editor.is_some() && !wrap;
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
         let mut style = Style::default();
-        style.size.width = relative(1.).into();
+        if scrolls_sideways {
+            style.min_size.width = relative(1.).into();
+            style.flex_shrink = 0.;
+        } else {
+            style.size.width = relative(1.).into();
+        }
         let layout_id =
             window.request_measured_layout(style, move |known, available, window, _cx| {
                 let width = known.width.or(match available.width {
@@ -1663,14 +1716,26 @@ impl Element for TextElement {
                 });
                 let lines = window
                     .text_system()
-                    .shape_text(text.clone(), font_size, &runs, width.filter(|_| wrap), None)
+                    .shape_text(
+                        text.clone(),
+                        font_size,
+                        &runs,
+                        width.filter(|_| wrap).map(|width| width - gutter),
+                        None,
+                    )
                     .unwrap_or_default();
                 let height = lines
                     .iter()
                     .map(|line| line.size(line_height).height)
                     .fold(px(0.), |total, height| total + height)
                     .max(line_height);
-                size(width.unwrap_or(px(0.)), height)
+                let width = if scrolls_sideways {
+                    let widest = lines.iter().map(|line| line.width()).max();
+                    widest.unwrap_or_default() + gutter + px(editor::PADDING)
+                } else {
+                    width.unwrap_or(px(0.))
+                };
+                size(width, height)
             });
         (layout_id, ())
     }
@@ -1686,6 +1751,7 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let (text, runs) = self.text_and_runs(window, cx);
         let input = self.input.read(cx);
+        let bounds = text_bounds(input, bounds, window);
         let wrap_width = input.wraps().then_some(bounds.size.width);
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
@@ -1705,6 +1771,10 @@ impl Element for TextElement {
         if input.masked && !input.content.is_empty() {
             layout = layout.with_mask(input.content.clone());
         }
+        if input.editor.is_some() {
+            layout.tabs = editor::Tabs::of(&input.content);
+        }
+        let shown = shown_rows(bounds, window);
         let colors = cx.theme().colors.clone();
         let input = self.input.read(cx);
 
@@ -1732,7 +1802,7 @@ impl Element for TextElement {
                 } else {
                     bounds.size.width
                 };
-                if right > left {
+                if right > left && shown.contains(&row_top) {
                     selections.push(fill(
                         Bounds::from_corners(
                             bounds.origin + point(left, row_top),
@@ -1761,6 +1831,16 @@ impl Element for TextElement {
                     offset.y += viewport.top() - cursor_top;
                 } else if cursor_bottom > viewport.bottom() {
                     offset.y -= cursor_bottom - viewport.bottom();
+                }
+                if input.editor.is_some() && !input.wraps() {
+                    let cursor = bounds.left() + layout.position_for_offset(cursor_offset).x;
+                    let left = viewport.left() + gutter_width(input, window);
+                    let right = viewport.right() - px(editor::PADDING);
+                    if cursor < left {
+                        offset.x = (offset.x + left - cursor).min(px(0.));
+                    } else if cursor > right {
+                        offset.x -= cursor - right;
+                    }
                 }
                 if offset != input.scroll_handle.offset() {
                     input.scroll_handle.set_offset(offset);
@@ -1836,7 +1916,13 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus_handle = self.input.read(cx).focus_handle.clone();
+        let input = self.input.read(cx);
+        let focus_handle = input.focus_handle.clone();
+        let gutter = gutter_width(input, window);
+        let cursor_offset = input.cursor_offset();
+        let is_editor = input.editor.is_some();
+        let bounds = text_bounds(input, bounds, window);
+        let shown = shown_rows(bounds, window);
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.input.clone()),
@@ -1859,7 +1945,15 @@ impl Element for TextElement {
         let Some(layout) = prepaint.layout.take() else {
             return;
         };
-        for (line, top) in layout.lines.iter().zip(&layout.line_tops) {
+        let shown_lines: Vec<usize> = (0..layout.lines.len())
+            .filter(|index| {
+                let top = layout.line_tops[*index];
+                let height = layout.lines[*index].size(layout.line_height).height;
+                top <= shown.end && top + height >= shown.start
+            })
+            .collect();
+        for index in &shown_lines {
+            let (line, top) = (&layout.lines[*index], &layout.line_tops[*index]);
             let origin = bounds.origin + point(px(0.), *top);
             if let Err(error) = line.paint(
                 origin,
@@ -1870,6 +1964,37 @@ impl Element for TextElement {
                 cx,
             ) {
                 eprintln!("pi-gpui: failed to paint input text: {error}");
+            }
+        }
+        if is_editor {
+            // The numbers stay in place while the text goes under them.
+            let colors = cx.theme().colors.clone();
+            let mask = window.content_mask().bounds;
+            let left = mask.left();
+            window.paint_quad(fill(
+                Bounds::from_corners(
+                    point(left, mask.top()),
+                    point(left + gutter - px(editor::GUTTER_GAP / 2.), mask.bottom()),
+                ),
+                colors.editor_background,
+            ));
+            let current = layout.line_for_offset(layout.display_offset(cursor_offset));
+            for index in shown_lines {
+                let color = match index == current {
+                    true => colors.text,
+                    false => colors.text_placeholder,
+                };
+                let Some(number) = line_number(1, index + 1, color, window) else {
+                    continue;
+                };
+                let x = left + gutter - px(editor::GUTTER_GAP) - number.width();
+                let origin = point(x, bounds.origin.y + layout.line_tops[index]);
+                let line_height = layout.line_height;
+                if let Err(error) =
+                    number.paint(origin, line_height, TextAlign::Left, None, window, cx)
+                {
+                    eprintln!("pi-gpui: failed to paint a line number: {error}");
+                }
             }
         }
         if focus_handle.is_focused(window)
@@ -1884,6 +2009,23 @@ impl Element for TextElement {
             input.chip_bounds = chip_bounds;
         });
     }
+}
+
+/// The part of the field right of the line numbers.
+fn text_bounds(input: &TextInput, bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    let gutter = gutter_width(input, window);
+    Bounds::new(
+        bounds.origin + point(gutter, px(0.)),
+        size(bounds.size.width - gutter, bounds.size.height),
+    )
+}
+
+/// What is on screen, as distances from the top of the text. A file has
+/// thousands of lines and shows fifty.
+fn shown_rows(bounds: Bounds<Pixels>, window: &Window) -> Range<Pixels> {
+    let mask = window.content_mask().bounds;
+    let line = window.line_height();
+    mask.top() - bounds.top() - line..mask.bottom() - bounds.top() + line
 }
 
 impl TextInput {
@@ -1955,7 +2097,20 @@ fn max_height(lines: f32, line_height: Pixels) -> Pixels {
 
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let line_height = ui_px(LINE_HEIGHT, cx);
+        let settings = crate::settings::Settings::get(cx);
+        let is_editor = self.editor.is_some();
+        let (font_size, line_height) = if is_editor {
+            (
+                px(settings.buffer_font_size),
+                px(settings.buffer_line_height()),
+            )
+        } else {
+            (
+                ui_px(if self.single_line { 13. } else { 15. }, cx),
+                ui_px(LINE_HEIGHT, cx),
+            )
+        };
+        let editor_font = is_editor.then(|| settings.buffer_font_family.clone());
         let max_lines = if self.single_line && self.masked {
             MAX_MASKED_LINES
         } else if self.single_line {
@@ -1973,7 +2128,7 @@ impl Render for TextInput {
                 }
             }))
             .children(preview)
-            .key_context(KEY_CONTEXT)
+            .key_context(format!("{KEY_CONTEXT} {}", self.more_context).as_str())
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -2022,17 +2177,35 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .text_size(ui_px(if self.single_line { 13. } else { 15. }, cx))
+            .when_some(editor_font, |this, font| {
+                this.font_family(font)
+                    .size_full()
+                    .on_action(cx.listener(Self::indented_newline))
+                    .on_action(cx.listener(Self::indent))
+                    .on_action(cx.listener(Self::outdent))
+                    .on_action(cx.listener(Self::page_up))
+                    .on_action(cx.listener(Self::page_down))
+            })
+            .text_size(font_size)
             .line_height(line_height)
             .child(
                 div()
                     .id("text-input-scroll")
                     .w_full()
-                    .max_h(max_height(max_lines, line_height))
-                    .overflow_y_scroll()
+                    .map(|this| {
+                        if is_editor {
+                            this.h_full()
+                                .overflow_y_scroll()
+                                .when(!self.wraps(), |this| this.flex().overflow_x_scroll())
+                                .py(px(6.))
+                        } else {
+                            this.max_h(max_height(max_lines, line_height))
+                                .overflow_y_scroll()
+                                .px(px(if self.single_line { 8. } else { 12. }))
+                                .py(px(padding_y(self.single_line)))
+                        }
+                    })
                     .track_scroll(&self.scroll_handle)
-                    .px(px(if self.single_line { 8. } else { 12. }))
-                    .py(px(padding_y(self.single_line)))
                     .child(TextElement { input: cx.entity() }),
             )
     }

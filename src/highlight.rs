@@ -21,7 +21,7 @@ use syntect::util::LinesWithEndings;
 use crate::ui::{SyntaxColors, ThemeColors};
 
 /// Larger blocks are shown plain; highlighting them would cost frames.
-const MAX_HIGHLIGHTED_BYTES: usize = 100_000;
+pub(crate) const MAX_HIGHLIGHTED_BYTES: usize = 100_000;
 const CACHE_LIMIT: usize = 256;
 /// Lines and bytes scanned when sniffing whether a tool output is a diff.
 const MAX_DIFF_SNIFF_LINES: usize = 200;

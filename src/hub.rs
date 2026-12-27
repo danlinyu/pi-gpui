@@ -23,7 +23,7 @@ use crate::diff::{DiffEvent, DiffPanel};
 use crate::dock::{DockSide, Docks, PanelKind};
 use crate::drafts;
 use crate::file_tree::{FilesEvent, FilesPanel};
-use crate::file_view::FileView;
+use crate::file_view::{FileSaved, FileView};
 use crate::pi::{self, Installation};
 use crate::pi_updates::{self, CheckReason};
 use crate::platform;
@@ -34,7 +34,8 @@ use crate::plugins::{
 use crate::remote_path;
 use crate::sessions::{self, SessionSummary};
 use crate::settings::{
-    self, AutoUpdate, BuiltinTheme, FileTabsPlacement, Settings, ThemeChoice, ThemeMode,
+    self, AutoUpdate, BuiltinTheme, FileTabsPlacement, SendKey, Settings, StatusBar, ThemeChoice,
+    ThemeMode,
 };
 use crate::setups::{self, PiSetup, SetupKey};
 use crate::text_input::TextInput;
@@ -89,6 +90,7 @@ mod remote_setups;
 mod resources_page;
 mod search;
 mod setups_page;
+mod status_bar;
 mod worktree_ui;
 
 pub(crate) use search::thousands;
@@ -360,6 +362,7 @@ struct TabFace {
 struct OpenFile {
     path: PathBuf,
     view: Entity<FileView>,
+    _subscriptions: [Subscription; 2],
 }
 
 /// What a drag of a divider resizes: one of the docks or the file pane.
@@ -729,6 +732,7 @@ impl HubView {
             if !window.is_window_active() {
                 return;
             }
+            crate::composer_keys::refresh(cx);
             let failed: Vec<SetupKey> = this
                 .setups
                 .iter()
@@ -823,7 +827,7 @@ impl HubView {
                 DiffEvent::AskAgent(prompt) => {
                     if let Some(chat) = this.active_chat.clone() {
                         let prompt = prompt.clone();
-                        chat.update(cx, |chat, cx| chat.send_or_queue_prompt(prompt, cx));
+                        chat.update(cx, |chat, cx| chat.send_or_queue_text(prompt, cx));
                         this.activate(chat, cx);
                     }
                 }
@@ -970,6 +974,13 @@ impl HubView {
             this.add_workspace(path.clone(), cx);
             this.pending_open = Some((path, None));
             this.save(cx);
+        }
+        // Edits that were not saved when the app quit.
+        for path in drafts::edited_files(cx) {
+            this.add_file_tab(path, cx);
+        }
+        if this.file_tabs_placement == FileTabsPlacement::Pane {
+            this.active_file = this.file_tabs.first().map(|tab| tab.path.clone());
         }
         this.publish_projects(cx);
         let expanded: Vec<PathBuf> = this
@@ -2538,14 +2549,28 @@ impl HubView {
         cx.notify();
     }
 
-    fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !self.file_tabs.iter().any(|tab| tab.path == path) {
-            let view = cx.new(|cx| FileView::new(path.clone(), cx));
-            self.file_tabs.push(OpenFile {
-                path: path.clone(),
-                view,
-            });
+    fn add_file_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.file_tabs.iter().any(|tab| tab.path == path) {
+            return;
         }
+        let view = cx.new(|cx| FileView::new(path.clone(), cx));
+        let subscriptions = [
+            // The mark of unsaved edits on the tab.
+            cx.observe(&view, |_, _, cx| cx.notify()),
+            cx.subscribe(&view, |this, _, _: &FileSaved, cx| {
+                this.refresh_files(cx);
+                this.refresh_diff(cx);
+            }),
+        ];
+        self.file_tabs.push(OpenFile {
+            path,
+            view,
+            _subscriptions: subscriptions,
+        });
+    }
+
+    fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.add_file_tab(path.clone(), cx);
         self.activate_file(path, cx);
     }
 
@@ -2573,7 +2598,55 @@ impl HubView {
         }
     }
 
-    fn close_file_tab(&mut self, path: &Path, cx: &mut Context<Self>) {
+    fn close_file_tab(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.file_tabs.iter().find(|tab| tab.path == path) else {
+            return;
+        };
+        if !tab.view.read(cx).is_dirty() {
+            self.remove_file_tab(path, cx);
+            return;
+        }
+        let path = path.to_path_buf();
+        let view = tab.view.clone();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| sessions::display_path(&path));
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &t!("file-close-dirty-question", name = name),
+            Some(&t!("file-close-dirty-about")),
+            &[
+                t!("file-save").as_str(),
+                t!("file-close-discard").as_str(),
+                t!("hub-cancel").as_str(),
+            ],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            match answer.await {
+                Ok(0) => {
+                    let Ok(save) = view.update(cx, |view, cx| view.save(cx)) else {
+                        return;
+                    };
+                    // The tab stays when the file cannot be written, and says why.
+                    if !save.await {
+                        return;
+                    }
+                }
+                Ok(1) => {
+                    view.update(cx, |view, cx| view.discard_edits(cx)).ok();
+                }
+                _ => return,
+            }
+            this.update(cx, |this, cx| this.remove_file_tab(&path, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn remove_file_tab(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(index) = self.file_tabs.iter().position(|tab| tab.path == path) else {
             return;
         };
@@ -2632,9 +2705,7 @@ impl HubView {
                 self.report_session_state(&chat, cx);
                 cx.notify();
             }
-            ChatEvent::UsageChanged => {
-                cx.notify();
-            }
+            ChatEvent::UsageChanged => cx.notify(),
             ChatEvent::Login { provider } => {
                 // The accounts of the agent folder this chat's pi uses.
                 let key = self.setup_key(chat.read(cx).workspace(), cx);
@@ -2829,7 +2900,12 @@ impl HubView {
     }
 
     /// Both docks are plain sidebars, flush with the window edges.
-    fn render_dock(&self, side: DockSide, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_dock(
+        &self,
+        side: DockSide,
+        corners: gpui::Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dock = self.docks.dock(side);
         if !dock.is_shown() {
             return None;
@@ -2883,8 +2959,8 @@ impl HubView {
                 .bg(colors.panel_background)
                 .border_color(colors.border_variant)
                 .map(|this| match side {
-                    DockSide::Left => this.border_r_1(),
-                    DockSide::Right => this.border_l_1(),
+                    DockSide::Left => this.border_r_1().rounded_bl(corners.bottom_left),
+                    DockSide::Right => this.border_l_1().rounded_br(corners.bottom_right),
                 })
                 .child(body)
                 .child(handle)
@@ -2991,7 +3067,12 @@ impl HubView {
 
     /// Files opened from the Files panel in a pane of their own, to the right
     /// of the main area.
-    fn render_file_pane(&self, viewport_width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_file_pane(
+        &self,
+        corners: gpui::Corners<Pixels>,
+        viewport_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.file_tabs_placement != FileTabsPlacement::Pane || self.file_tabs.is_empty() {
             return None;
         }
@@ -3042,6 +3123,9 @@ impl HubView {
                 .bg(colors.panel_background)
                 .border_l_1()
                 .border_color(colors.border_variant)
+                .when(!self.docks.dock(DockSide::Right).is_shown(), |this| {
+                    this.rounded_br(corners.bottom_right)
+                })
                 .child(
                     v_flex()
                         .size_full()
@@ -3152,7 +3236,7 @@ impl HubView {
                     self.confirm_close(view, window, cx);
                 }
             }
-            Tab::File(path) => self.close_file_tab(path, cx),
+            Tab::File(path) => self.close_file_tab(path, window, cx),
             Tab::Search => self.close_session_search(cx),
             Tab::Settings => self.close_settings(cx),
         }
@@ -3192,10 +3276,26 @@ impl HubView {
                     .iter()
                     .map(|file| file.path.clone())
                     .collect();
+                let view = self.file_tabs.iter().find(|file| file.path == *path);
+                let (dirty, conflict) = view.map_or((false, false), |file| {
+                    let view = file.view.read(cx);
+                    (view.is_dirty(), view.has_conflict())
+                });
+                // The colors of Zed's marks.
+                let marker = match (conflict, dirty) {
+                    (true, _) => Indicator::dot(Color::Warning).into_any_element(),
+                    (_, true) => Indicator::dot(Color::Accent).into_any_element(),
+                    _ => icon(IconName::File),
+                };
+                let tooltip = if dirty {
+                    format!("{} · {}", sessions::display_path(path), t!("file-unsaved"))
+                } else {
+                    sessions::display_path(path)
+                };
                 TabFace {
                     title: file_tab_title(path, &open),
-                    tooltip: Some(sessions::display_path(path)),
-                    marker: icon(IconName::File),
+                    tooltip: Some(tooltip),
+                    marker,
                     is_active: self.file_tab_active(path),
                     close: t!("hub-close-file"),
                 }
@@ -4707,7 +4807,7 @@ impl HubView {
                 });
         if pane_focused {
             if let Some(path) = self.active_file.clone() {
-                self.close_file_tab(&path, cx);
+                self.close_file_tab(&path, window, cx);
             }
             return;
         }
@@ -4718,7 +4818,7 @@ impl HubView {
                 self.mission_control_open = false;
                 cx.notify();
             }
-            ShownTab::File(path) => self.close_file_tab(&path, cx),
+            ShownTab::File(path) => self.close_file_tab(&path, window, cx),
             _ => {
                 if let Some(view) = self.active_chat.clone() {
                     self.confirm_close(view, window, cx);
@@ -5688,6 +5788,34 @@ impl HubView {
             cx,
         );
 
+        let send_key_control = segmented(
+            "send_key",
+            SendKey::OPTIONS
+                .into_iter()
+                .map(|option| {
+                    (
+                        json!(option.setting()),
+                        option.label(),
+                        current.send_key == option,
+                    )
+                })
+                .collect(),
+            cx,
+        );
+        let status_bar_control = segmented(
+            "status_bar",
+            StatusBar::OPTIONS
+                .into_iter()
+                .map(|option| {
+                    (
+                        json!(option.setting()),
+                        option.label(),
+                        current.status_bar == option,
+                    )
+                })
+                .collect(),
+            cx,
+        );
         let auto_update_control = segmented(
             "auto_update",
             AutoUpdate::OPTIONS
@@ -6094,6 +6222,16 @@ impl HubView {
             t!("settings-mention-color").into(),
             t!("settings-mention-color-about").into(),
             mention_color_control,
+        ));
+        rows.push(row(
+            t!("settings-send-key").into(),
+            t!("settings-send-key-about").into(),
+            send_key_control,
+        ));
+        rows.push(row(
+            t!("settings-status-bar").into(),
+            t!("settings-status-bar-about").into(),
+            status_bar_control,
         ));
         sections.push(section(t!("settings-appearance").into(), rows));
         let rows = vec![
@@ -7401,259 +7539,6 @@ impl HubView {
         }
     }
 
-    /// Compact bottom status bar showing the active model and its live usage.
-    fn render_status_bar(
-        &self,
-        corners: gpui::Corners<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let colors = cx.theme().colors.clone();
-        let active_chat = self.active_chat.clone();
-        let snapshot = active_chat
-            .as_ref()
-            .and_then(|chat| chat.read(cx).usage_snapshot());
-
-        let left: AnyElement = match (&active_chat, &snapshot) {
-            (Some(chat), Some(usage)) => {
-                let chat = chat.clone();
-                h_flex()
-                    .id("statusbar-model")
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .h(ui_px(18., cx))
-                    .px(px(6.))
-                    .gap(px(6.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(colors.ghost_element_hover))
-                    .tooltip(Tooltip::with_keys(t!("chat-change-model"), "⌘⇧M"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate(chat.clone(), cx);
-                        chat.update(cx, |chat, cx| chat.open_model_picker_now(window, cx));
-                    }))
-                    .child(Indicator::dot(if usage.is_local {
-                        Color::Success
-                    } else {
-                        Color::Accent
-                    }))
-                    .child(
-                        div().min_w(px(0.)).child(
-                            Label::new(usage.model_name.clone())
-                                .size(LabelSize::XSmall)
-                                .weight(FontWeight::MEDIUM)
-                                .color(Color::Default)
-                                .truncate(),
-                        ),
-                    )
-                    .child(
-                        Label::new(usage.provider.clone())
-                            .size(LabelSize::XSmall)
-                            .color(Color::Placeholder),
-                    )
-                    .into_any_element()
-            }
-            _ => Label::new(format!("Pi GPUI v{}", env!("CARGO_PKG_VERSION")))
-                .size(LabelSize::XSmall)
-                .color(Color::Placeholder)
-                .into_any_element(),
-        };
-
-        let right: Option<AnyElement> = active_chat.zip(snapshot).map(|(chat, usage)| {
-            let mut items: Vec<AnyElement> = Vec::new();
-
-            // Context window usage bar + percentage.
-            if let Some(window_tokens) = usage.context_window {
-                let fraction = usage.context_fraction.unwrap_or(0.);
-                let near_compact = usage
-                    .compact_at_fraction
-                    .is_some_and(|at| fraction >= at - 0.05)
-                    || fraction >= 0.9;
-                let fill_color = if fraction >= 0.9 {
-                    colors.error
-                } else if near_compact {
-                    colors.warning
-                } else {
-                    colors.text_accent
-                };
-                let bar_width = (fraction.clamp(0., 1.) * 36.)
-                    .round()
-                    .max(if fraction > 0. { 2. } else { 0. });
-                let pct = format!("{:.0}", fraction * 100.);
-                let detail = match usage.context_tokens {
-                    Some(used) => format!(
-                        "{} / {}",
-                        ChatView::format_token_count(used),
-                        ChatView::format_token_count(window_tokens)
-                    ),
-                    None => ChatView::format_token_count(window_tokens),
-                };
-                items.push(
-                    h_flex()
-                        .gap(px(5.))
-                        .child(
-                            div()
-                                .w(px(36.))
-                                .h(ui_px(4., cx))
-                                .rounded_full()
-                                .overflow_hidden()
-                                .bg(colors.border)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(px(bar_width))
-                                        .rounded_full()
-                                        .bg(fill_color),
-                                ),
-                        )
-                        .child(
-                            Label::new(t!("status-usage-context", percent = pct))
-                                .size(LabelSize::XSmall)
-                                .color(if fraction >= 0.9 {
-                                    Color::Error
-                                } else if near_compact {
-                                    Color::Warning
-                                } else {
-                                    Color::Muted
-                                }),
-                        )
-                        .child(
-                            Label::new(format!("({detail})"))
-                                .size(LabelSize::XSmall)
-                                .color(Color::Placeholder),
-                        )
-                        .into_any_element(),
-                );
-            }
-
-            // Plan / model quota usage (Unlimited for local models, live rate limits for subscriptions, cost for API).
-            if usage.is_local {
-                items.push(
-                    h_flex()
-                        .gap(px(4.))
-                        .child(
-                            Label::new(format!("∞ {}", t!("status-usage-unlimited")))
-                                .size(LabelSize::XSmall)
-                                .weight(FontWeight::MEDIUM)
-                                .color(Color::Success),
-                        )
-                        .child(
-                            Label::new(format!("· {}", t!("status-usage-local")))
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                        .into_any_element(),
-                );
-            } else if !usage.limits.is_empty() {
-                for limit in &usage.limits {
-                    let frac = (limit.used_percent / 100.).clamp(0., 1.);
-                    let bar_w = (frac * 28.).round().max(if frac > 0. { 2. } else { 0. });
-                    let (bar_color, text_color) = if limit.used_percent >= 90. {
-                        (colors.error, Color::Error)
-                    } else if limit.used_percent >= 75. {
-                        (colors.warning, Color::Warning)
-                    } else {
-                        (colors.text_accent, Color::Default)
-                    };
-                    let mut text = format!("{} {:.0}%", limit.label, limit.used_percent);
-                    if let Some(resets) = &limit.resets_in {
-                        text.push_str(&format!(" ({resets})"));
-                    }
-                    items.push(
-                        h_flex()
-                            .gap(px(5.))
-                            .child(
-                                div()
-                                    .w(px(28.))
-                                    .h(ui_px(4., cx))
-                                    .rounded_full()
-                                    .overflow_hidden()
-                                    .bg(colors.border)
-                                    .child(
-                                        div().h_full().w(px(bar_w)).rounded_full().bg(bar_color),
-                                    ),
-                            )
-                            .child(Label::new(text).size(LabelSize::XSmall).color(text_color))
-                            .into_any_element(),
-                    );
-                }
-            } else if usage.subscription {
-                items.push(
-                    Label::new(t!("chat-subscription"))
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted)
-                        .into_any_element(),
-                );
-            } else {
-                items.push(
-                    Label::new(format!("${:.2}", usage.cost))
-                        .size(LabelSize::XSmall)
-                        .weight(FontWeight::MEDIUM)
-                        .color(Color::Default)
-                        .monospace()
-                        .into_any_element(),
-                );
-            }
-
-            if usage.session_tokens > 0 {
-                items.push(
-                    Label::new(t!(
-                        "status-usage-tokens",
-                        tokens = ChatView::format_token_count(usage.session_tokens)
-                    ))
-                    .size(LabelSize::XSmall)
-                    .color(Color::Placeholder)
-                    .into_any_element(),
-                );
-            }
-
-            if let Some(speed) = usage.last_speed {
-                items.push(
-                    Label::new(speed)
-                        .size(LabelSize::XSmall)
-                        .color(Color::Placeholder)
-                        .into_any_element(),
-                );
-            }
-
-            let mut row = h_flex()
-                .id("statusbar-usage")
-                .flex_none()
-                .h(ui_px(18., cx))
-                .px(px(6.))
-                .gap(px(10.))
-                .rounded(px(4.))
-                .cursor_pointer()
-                .hover(|style| style.bg(colors.ghost_element_hover))
-                .tooltip(Tooltip::text(t!("status-usage-tooltip")))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.activate(chat.clone(), cx);
-                    chat.update(cx, |chat, cx| chat.toggle_usage_popover(cx));
-                }));
-            for item in items {
-                row = row.child(item);
-            }
-            row.into_any_element()
-        });
-
-        h_flex()
-            .flex_none()
-            .w_full()
-            .min_w(px(0.))
-            .overflow_hidden()
-            .h(ui_px(24., cx))
-            .px(px(8.))
-            .gap(px(10.))
-            .justify_between()
-            .border_t_1()
-            .border_color(colors.border_variant)
-            .bg(colors.title_bar_background)
-            .rounded_bl(corners.bottom_left)
-            .rounded_br(corners.bottom_right)
-            .child(left)
-            .children(right)
-            .into_any_element()
-    }
-
     fn render_placeholder(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let no_workspaces = self.workspaces.is_empty();
         v_flex()
@@ -7821,9 +7706,13 @@ impl Render for HubView {
             },
         };
 
-        // Bottom status bar: displays the selected model and its live usage
-        // (or "∞ Unlimited · Local" for local models).
         let status_bar = self.render_status_bar(corners, cx);
+        let mut dock_corners = corners;
+        if status_bar.is_some() {
+            // The docks no longer reach the corners of the window.
+            dock_corners.bottom_left = px(0.);
+            dock_corners.bottom_right = px(0.);
+        }
 
         let content =
             v_flex()
@@ -7935,7 +7824,7 @@ impl Render for HubView {
                         .flex()
                         .flex_1()
                         .min_h(px(0.))
-                        .children(self.render_dock(DockSide::Left, cx))
+                        .children(self.render_dock(DockSide::Left, dock_corners, cx))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -7945,10 +7834,10 @@ impl Render for HubView {
                                 .children(notice)
                                 .child(main),
                         )
-                        .children(self.render_file_pane(viewport_width, cx))
-                        .children(self.render_dock(DockSide::Right, cx)),
+                        .children(self.render_file_pane(dock_corners, viewport_width, cx))
+                        .children(self.render_dock(DockSide::Right, dock_corners, cx)),
                 )
-                .child(status_bar)
+                .children(status_bar)
                 .children(
                     self.session_menu
                         .as_ref()

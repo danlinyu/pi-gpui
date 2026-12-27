@@ -302,7 +302,8 @@ chat-attach-files = Anexar arquivos ou pastas
 chat-attach-prompt = Anexar
 chat-loading-session-history = Carregando o histórico da sessão…
 chat-ready = Pronto
-chat-empty-hint = Descreva uma tarefa abaixo. Enter envia para o pi.
+# $key is the key that sends, like "Enter" or "⌘↩".
+chat-empty-hint = Descreva uma tarefa abaixo. { $key } envia para o pi.
 chat-provider-error = Erro do provedor
 chat-response-interrupted = Resposta interrompida.
 chat-hide-output = Ocultar a saída
@@ -574,6 +575,18 @@ changes-title = Árvore de trabalho em relação ao HEAD
 changes-refresh = Atualizar
 changes-could-not-run-git = não foi possível rodar o git: { $error }
 changes-git-exited-with = o git encerrou com { $status }
+changes-review-add-comment = Adicionar comentário de revisão nesta linha
+changes-review-clear = Limpar todos os comentários
+changes-review-comment-placeholder = Escreva um comentário de revisão para o agente…
+changes-review-count =
+    { $count ->
+        [one] 1 comentário de revisão
+       *[other] { $count } comentários de revisão
+    }
+changes-review-delete = Excluir comentário
+changes-review-edit = Editar comentário
+changes-review-save = Salvar
+changes-review-send = Enviar ao agente
 
 ## The Files panel
 
@@ -601,6 +614,22 @@ file-source = Fonte
 file-wrap = Quebra
 file-wrap-hint-on = Linhas longas quebram
 file-wrap-hint-off = Linhas longas rolam lateralmente
+file-edit = Editar
+file-edit-hint = Editar este arquivo
+file-edit-too-large = Arquivos com mais de 100 KB não podem ser editados aqui
+file-edit-not-utf8 = Só é possível editar texto UTF-8 aqui
+file-edit-done = Concluir
+file-save = Salvar
+file-save-hint = Salvar o arquivo
+file-save-failed = Não foi possível salvar: { $error }
+file-unsaved = Alterações não salvas
+file-disk-changed = O arquivo mudou no disco desde que você começou a editá-lo.
+file-disk-gone = O arquivo foi excluído do disco. Seu texto continua aqui.
+file-disk-load = Carregar o arquivo
+file-disk-overwrite = Sobrescrever
+file-close-dirty-question = Salvar as alterações em { $name }?
+file-close-dirty-about = Se não salvar, elas serão perdidas.
+file-close-discard = Não salvar
 file-changes-count = ±{ $count }
 file-changes-count-hint = Ir para a próxima alteração desde HEAD
 file-find-placeholder = Buscar neste arquivo…
@@ -679,6 +708,13 @@ settings-file-tabs = Abas de arquivos
 settings-file-tabs-about = Onde abrem os arquivos do painel Arquivos.
 settings-file-tabs-tabs = Abas
 settings-file-tabs-pane = Painel lateral
+settings-send-key = Enviar mensagens com
+settings-send-key-about = “Como no pi” usa as teclas de keybindings.json na pasta do pi. Com a combinação, Enter começa uma nova linha.
+settings-send-key-pi = Como no pi
+settings-status-bar = Barra de status
+settings-status-bar-about = A barra inferior com o modelo, o contexto e os limites do seu plano.
+settings-status-bar-show = Mostrar
+settings-status-bar-hide = Ocultar
 settings-fonts = Fontes
 settings-interface-font = Fonte da interface
 settings-interface-font-about = Família de fonte de toda a interface. ".SystemUIFont" é a do sistema.
@@ -871,6 +907,16 @@ until-hours = { $hours } h { $minutes } min
 until-days = { $days } d { $hours } h
 # The limits of a subscription plan.
 limit-weekly = limite semanal
+limit-monthly = limite mensal
+# In the bar at the bottom of the window; very little room.
+status-limit-monthly = Mensal
+status-limit-weekly = Semanal
+status-limit-daily = Diário
+status-limit-hours = { $hours } h
+status-usage-context = Contexto { $percent }%
+# In place of the cost: the model runs on this computer.
+status-usage-local = Local
+status-usage-tooltip = Clique para ver os detalhes
 limit-daily = limite diário
 limit-hours = limite de { $hours } horas
 limit-minutes = limite de { $minutes } minutos
@@ -1118,16 +1164,9 @@ worktree-removed = Worktree { $branch } removido.
 worktree-stop-before-remove = Pare as sessões em execução neste worktree antes de removê-lo.
 worktree-view-changes = Abrir painel de alterações
 status-usage-unlimited = Ilimitado
-status-usage-local = Local
 status-usage-unlimited-local = Ilimitado (local)
-status-usage-context = Contexto { $percent }%
 status-usage-tokens = { $tokens } tok
-status-usage-tooltip = Uso do modelo — clique para detalhes
-limit-monthly = limite mensal
 limit-quota = limite de cota
-status-limit-monthly = Mensal
-status-limit-weekly = Semanal
-status-limit-daily = Diário
 status-limit-quota = Cota
 changes-branch-none = Nenhum commit na branch à frente de { $base }.
 changes-ci-failed = { $count } falhou
@@ -1146,18 +1185,6 @@ changes-push = Push
 changes-push-ahead-behind = Enviar branch ({ $ahead } à frente, { $behind } atrás)
 changes-push-tooltip = Enviar alterações confirmadas ao remoto
 changes-pushed-branch = { $branch } enviada
-changes-review-add-comment = Adicionar comentário de revisão nesta linha
-changes-review-clear = Limpar todos os comentários
-changes-review-comment-placeholder = Escreva um comentário de revisão para o agente…
-changes-review-count =
-    { $count ->
-        [one] 1 comentário de revisão
-       *[other] { $count } comentários de revisão
-    }
-changes-review-delete = Excluir comentário
-changes-review-edit = Editar comentário
-changes-review-save = Salvar
-changes-review-send = Enviar ao agente
 changes-scope-branch = Branch
 changes-scope-branch-tooltip = Mostrar todos os commits da branch em relação a { $base }
 changes-scope-working = Local

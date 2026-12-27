@@ -14,6 +14,7 @@ mod attachments;
 mod automation;
 mod chat;
 mod checkpoints;
+mod composer_keys;
 mod diff;
 mod dock;
 mod drafts;
@@ -145,6 +146,8 @@ fn main() {
         chat::bind_keys(cx);
         file_tree::bind_keys(cx);
         file_view::bind_keys(cx);
+        text_input::editor::bind_keys(cx);
+        composer_keys::init(cx);
         hub::bind_keys(cx);
         cx.bind_keys([KeyBinding::new(&crate::keys::binding("cmd-q"), Quit, None)]);
         // Windows users close a window with Alt+F4; the custom title bar does

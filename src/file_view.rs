@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime};
 
 use futures::lock::Mutex;
 use gpui::{
-    AnyElement, App, Asset as _, Bounds, Context, Entity, FocusHandle, Focusable, Hsla, KeyBinding,
-    ListAlignment, ListOffset, ListState, MouseButton, Pixels, ScrollHandle, SharedString,
-    Subscription, Task, TextRun, Window, actions, div, list, point, px,
+    AnyElement, App, Asset as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, Pixels, ScrollHandle,
+    SharedString, Subscription, Task, TextRun, Window, actions, div, list, point, px,
 };
 
 use crate::chat::{CloseFind, FindInSession, FindNext, FindPrevious, Submit};
@@ -25,7 +25,14 @@ use crate::text_input::{self, TextInput};
 use crate::ui::prelude::*;
 use crate::ui::{AnimationTicker, SyntaxColors};
 
-actions!(file_view, [CopySelection, NextChange, PreviousChange]);
+mod edit;
+
+pub use edit::FileSaved;
+
+actions!(
+    file_view,
+    [CopySelection, NextChange, PreviousChange, SaveFile]
+);
 
 const KEY_CONTEXT: &str = "FileView";
 const FILE_FIND_CONTEXT: &str = "FileFind";
@@ -85,6 +92,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
             PreviousChange,
             Some(KEY_CONTEXT),
         ),
+        KeyBinding::new(&crate::keys::binding("cmd-s"), SaveFile, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", CloseFind, Some(FILE_FIND_CONTEXT)),
         KeyBinding::new("escape", CloseFind, Some(KEY_CONTEXT)),
     ]);
@@ -106,7 +114,8 @@ struct Dimensions {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Preview {
-    Text(String),
+    /// The text, and whether the file is exactly that (valid UTF-8).
+    Text(String, bool),
     Binary,
     TooLarge {
         bytes: u64,
@@ -417,6 +426,11 @@ pub struct FileView {
     _markdown: Task<()>,
     _changes: Task<()>,
     _watch: Task<()>,
+    /// The editor while the file is being edited.
+    edit: Option<edit::Edit>,
+    /// The text is the file byte for byte, so it can be written back.
+    utf8: bool,
+    _restore: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -473,6 +487,9 @@ impl FileView {
             _markdown: Task::ready(()),
             _changes: Task::ready(()),
             _watch: Task::ready(()),
+            edit: None,
+            utf8: false,
+            _restore: Task::ready(()),
             _subscriptions: subscriptions,
         };
         this.request_read(true, cx);
@@ -491,7 +508,7 @@ impl FileView {
         let load = cx.background_spawn(async move {
             let (stamp, preview) = read_with_stamp(&path);
             let (text_rows, stats) = match &preview {
-                Preview::Text(text) => (
+                Preview::Text(text, _) => (
                     TextRows::new(text, language(&path), &colors),
                     Some(TextStats::new(text)),
                 ),
@@ -508,6 +525,7 @@ impl FileView {
                 this.reading = false;
                 this.stamp = stamp;
                 this.apply(preview, text_rows, stats, cx);
+                this.restore_edits(cx);
                 cx.notify();
             })
             .ok();
@@ -530,6 +548,13 @@ impl FileView {
             self._changes = Task::ready(());
             Task::ready(())
         };
+    }
+
+    /// The line at the top of the text view, where the editor opens.
+    fn first_shown_line(&self) -> u32 {
+        let top = self.list.logical_scroll_top().item_ix;
+        let numbers = self.text_rows.line_numbers.get(..=top).unwrap_or_default();
+        numbers.iter().rev().flatten().next().copied().unwrap_or(1)
     }
 
     /// Whether the text view currently shows change marks.
@@ -575,6 +600,10 @@ impl FileView {
     /// Brings a 1-based line into view and marks its number. A tab that was
     /// open already may show an older text, so the file is read again first.
     pub fn go_to_line(&mut self, line: u32, cx: &mut Context<Self>) {
+        if let Some(input) = self.editor() {
+            input.update(cx, |input, cx| input.go_to_line(line, cx));
+            return;
+        }
         self.target_line = Some(line);
         self.scroll_to_target = true;
         if !self.reading {
@@ -609,7 +638,12 @@ impl FileView {
                     let Ok(stamp) = stamp else {
                         return;
                     };
-                    if stamp != this.stamp {
+                    if this.is_editing() {
+                        if stamp != this.stamp {
+                            this.stamp = stamp;
+                            this.look_at_disk(cx);
+                        }
+                    } else if stamp != this.stamp {
                         this.request_read(false, cx);
                     } else if head_moved.is_some() {
                         // Kept now, so a slow check is not started again.
@@ -652,7 +686,8 @@ impl FileView {
         self.selection
             .update(cx, |selection, cx| selection.clear(cx));
         match preview {
-            Preview::Text(text) => {
+            Preview::Text(text, utf8) => {
+                self.utf8 = utf8;
                 self.text = SharedString::from(text);
                 self.text_rows = text_rows;
                 self.state = State::Text;
@@ -796,6 +831,9 @@ impl FileView {
             return;
         }
         self.wrap = wrap;
+        if let Some(input) = self.editor() {
+            input.update(cx, |input, cx| input.set_wrap(wrap, cx));
+        }
         let top = self.list.logical_scroll_top();
         self.h_scroll.set_offset(point(px(0.), px(0.)));
         self.list.reset(self.text_rows.rows.len());
@@ -893,6 +931,7 @@ impl FileView {
 
     /// Colors the text again for a new theme, in the background.
     fn rehighlight(&mut self, cx: &mut Context<Self>) {
+        self.highlight_editor(false, cx);
         if self.text.is_empty() {
             return;
         }
@@ -924,7 +963,8 @@ impl FileView {
     }
 
     fn open_find(&mut self, _: &FindInSession, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.state, State::Text)
+        if self.is_editing()
+            || !matches!(self.state, State::Text)
             || self.text_rows.rows.is_empty()
             || (self.preview && (is_markdown(&self.path) || is_svg(&self.path)))
         {
@@ -1293,18 +1333,22 @@ impl FileView {
         });
         let wrap_toggle = (matches!(self.state, State::Text)
             && !self.text_rows.rows.is_empty()
-            && !(is_markdown(&self.path) && self.preview))
-            .then(|| {
-                Button::new("file-wrap-toggle", t!("file-wrap"))
-                    .size(ButtonSize::Compact)
-                    .toggle_state(self.wrap)
-                    .tooltip(Tooltip::text(if self.wrap {
-                        t!("file-wrap-hint-on")
-                    } else {
-                        t!("file-wrap-hint-off")
-                    }))
-                    .on_click(cx.listener(|this, _, _, cx| this.set_wrap(!this.wrap, cx)))
-            });
+            && !(is_markdown(&self.path) && self.preview)
+            || self.is_editing())
+        .then(|| {
+            Button::new("file-wrap-toggle", t!("file-wrap"))
+                .size(ButtonSize::Compact)
+                .toggle_state(self.wrap)
+                .tooltip(Tooltip::text(if self.wrap {
+                    t!("file-wrap-hint-on")
+                } else {
+                    t!("file-wrap-hint-off")
+                }))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.set_wrap(!this.wrap, cx);
+                    window.focus(&this.focus_handle(cx));
+                }))
+        });
         h_flex()
             .flex_none()
             .h(ui_px(34., cx))
@@ -1321,17 +1365,33 @@ impl FileView {
                         .truncate(),
                 ),
             )
-            .children(preview_toggle)
+            .children(preview_toggle.filter(|_| !self.is_editing()))
             .children(wrap_toggle)
-            .child(
-                Button::new("file-open-in-editor", t!("files-open-in-editor"))
-                    .icon(IconName::File)
-                    .on_click(move |_, _, _| crate::platform::open_in_editor(&path)),
-            )
+            .children(self.render_edit_buttons(cx))
+            .when(!self.is_editing(), |this| {
+                this.child(
+                    Button::new("file-open-in-editor", t!("files-open-in-editor"))
+                        .icon(IconName::File)
+                        .on_click(move |_, _, _| crate::platform::open_in_editor(&path)),
+                )
+            })
             .into_any_element()
     }
 
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(input) = self.editor() {
+            return div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .bg(cx.theme().colors.editor_background)
+                .child(input.clone())
+                .child(Scrollbar::new(
+                    "file-editor-scrollbar",
+                    input.read(cx).scroll_handle(),
+                ))
+                .into_any_element();
+        }
         let wrap = self.wrap;
         let widths = match self.state {
             State::Text => self.text_widths(window, cx),
@@ -1660,8 +1720,11 @@ fn message(text: String) -> AnyElement {
 }
 
 impl Focusable for FileView {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.editor() {
+            Some(input) => input.focus_handle(cx),
+            None => self.focus_handle.clone(),
+        }
     }
 }
 
@@ -1676,6 +1739,7 @@ impl Render for FileView {
         v_flex()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::save_file))
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::open_find))
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.change_step(Step::Next, cx)))
@@ -1690,6 +1754,7 @@ impl Render for FileView {
             .size_full()
             .text_color(colors.text)
             .child(self.render_toolbar(cx))
+            .children(self.render_edit_notice(cx))
             .child(self.render_body(window, cx))
             .children(self.render_footer(cx))
     }
@@ -1859,7 +1924,13 @@ fn read_preview(path: &Path) -> Preview {
     if bytes.contains(&0) {
         return Preview::Binary;
     }
-    Preview::Text(String::from_utf8_lossy(&bytes).into_owned())
+    match String::from_utf8(bytes) {
+        Ok(text) => Preview::Text(text, true),
+        Err(error) => Preview::Text(
+            String::from_utf8_lossy(error.as_bytes()).into_owned(),
+            false,
+        ),
+    }
 }
 
 fn read_image(path: &Path, length: u64) -> Preview {
@@ -2206,7 +2277,10 @@ mod tests {
         let directory = temp_dir("preview");
         let text = directory.join("notes.txt");
         std::fs::write(&text, "hello\nworld\n").unwrap();
-        assert_eq!(read_preview(&text), Preview::Text("hello\nworld\n".into()));
+        assert_eq!(
+            read_preview(&text),
+            Preview::Text("hello\nworld\n".into(), true)
+        );
         let binary = directory.join("image.bin");
         std::fs::write(&binary, b"abc\0def").unwrap();
         assert_eq!(read_preview(&binary), Preview::Binary);
@@ -2222,7 +2296,7 @@ mod tests {
         let source =
             "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"4\" height=\"4\"/></svg>\n";
         std::fs::write(&svg, source).unwrap();
-        assert_eq!(read_preview(&svg), Preview::Text(source.into()));
+        assert_eq!(read_preview(&svg), Preview::Text(source.into(), true));
         assert!(matches!(
             read_preview(&directory.join("missing.txt")),
             Preview::Failed(_)
@@ -2247,10 +2321,11 @@ mod tests {
         for (name, bytes, rows) in cases {
             let file = directory.join(name);
             std::fs::write(&file, bytes).unwrap();
-            let Preview::Text(text) = read_preview(&file) else {
+            let Preview::Text(text, utf8) = read_preview(&file) else {
                 panic!("{name} is not text");
             };
             let text_rows = TextRows::new(&text, Some("txt"), &SyntaxColors::github_dark());
+            assert_eq!(utf8, name != "latin1.txt", "{name}");
             assert_eq!(text_rows.rows, rows.to_vec(), "{name}");
             assert_eq!(text_rows.spans.len(), rows.len(), "{name}");
         }
