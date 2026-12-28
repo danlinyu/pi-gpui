@@ -385,6 +385,9 @@ pub struct TextInput {
     /// single units by cursor movement and deletion while keeping plain text
     /// for undo and redo.
     committed_mentions: Vec<String>,
+    /// Commands in the text, to make them stand out, and the text they were
+    /// found in: they mean nothing in another one.
+    commands: Option<(SharedString, Commands)>,
     /// Every attachment ever added; a chip is its `[label]` token in the text,
     /// so undo and redo keep working on plain text.
     attachments: Vec<Attachment>,
@@ -425,6 +428,7 @@ impl TextInput {
             attachments_enabled: false,
             mentions_enabled: false,
             committed_mentions: Vec::new(),
+            commands: None,
             attachments: Vec::new(),
             chip_bounds: Vec::new(),
             hovered_chip: None,
@@ -443,6 +447,18 @@ impl TextInput {
     pub fn with_mentions(mut self) -> Self {
         self.mentions_enabled = true;
         self
+    }
+
+    /// Marks the commands in `text`, if that is still what the field holds.
+    pub fn set_commands(&mut self, text: SharedString, commands: Commands) {
+        self.commands = (commands != Commands::default()).then_some((text, commands));
+    }
+
+    fn commands(&self) -> Option<&Commands> {
+        self.commands
+            .as_ref()
+            .filter(|(text, _)| *text == self.content && !self.masked)
+            .map(|(_, commands)| commands)
     }
 
     /// `@` mention ranges in the text that do not overlap any attachment chip.
@@ -1529,13 +1545,22 @@ struct TextElement {
     input: Entity<TextInput>,
 }
 
+/// What a message runs instead of only saying it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Commands {
+    /// The `!` or `!!` of a shell command, which takes the whole text.
+    pub shell: Option<Range<usize>>,
+    /// `/name` words, sorted.
+    pub slash: Vec<Range<usize>>,
+}
+
 struct PrepaintState {
     layout: Option<TextLayout>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
     /// Chip backgrounds and their hover areas.
     chips: Vec<(PaintQuad, usize)>,
-    /// Highlight pills behind `@` file mentions.
+    /// Highlight pills behind `@` file mentions and `/` commands.
     mention_pills: Vec<PaintQuad>,
 }
 
@@ -1597,26 +1622,44 @@ impl TextElement {
         if let Some(editor) = &input.editor {
             return input.editor_text(editor, run);
         }
+        let commands = input.commands().cloned().unwrap_or_default();
+        let run = if commands.shell.is_some() {
+            let family = crate::settings::Settings::get(cx)
+                .buffer_font_family
+                .clone();
+            TextRun {
+                font: gpui::Font { family, ..run.font },
+                ..run
+            }
+        } else {
+            run
+        };
         let chips = if input.content.is_empty() || input.masked {
             Vec::new()
         } else {
             input.chips()
         };
         let mentions = input.mention_ranges(&chips);
-        if (!chips.is_empty() || !mentions.is_empty()) && input.marked_range.is_none() {
-            let accent = cx.theme().colors.text_accent;
-            let mention_color = crate::settings::Settings::get(cx)
-                .mention_color
-                .resolve(cx.theme());
-            let mut styled: Vec<(Range<usize>, gpui::Hsla)> = chips
-                .into_iter()
-                .map(|(range, _)| (range, accent))
-                .chain(mentions.into_iter().map(|range| (range, mention_color)))
-                .collect();
+        let accent = cx.theme().colors.text_accent;
+        let mention_color = crate::settings::Settings::get(cx)
+            .mention_color
+            .resolve(cx.theme());
+        let mut styled: Vec<(Range<usize>, Hsla)> = chips
+            .into_iter()
+            .map(|(range, _)| (range, accent))
+            .chain(mentions.into_iter().map(|range| (range, mention_color)))
+            .chain(commands.slash.into_iter().map(|range| (range, accent)))
+            .collect();
+        styled.extend(
+            commands
+                .shell
+                .map(|range| (range, cx.theme().colors.success)),
+        );
+        if !styled.is_empty() && input.marked_range.is_none() {
             styled.sort_by_key(|(range, _)| range.start);
             let mut runs = Vec::new();
             let mut position = 0;
-            for (range, run_color) in styled {
+            for (range, color) in styled {
                 if range.start > position {
                     runs.push(TextRun {
                         len: range.start - position,
@@ -1625,7 +1668,7 @@ impl TextElement {
                 }
                 runs.push(TextRun {
                     len: range.len(),
-                    color: run_color,
+                    color,
                     ..run.clone()
                 });
                 position = range.end;
@@ -1893,6 +1936,11 @@ impl Element for TextElement {
                     .resolve(cx.theme());
                 for range in input.mention_ranges(&input_chips) {
                     push_pills(range, mention_color, &mut mention_pills);
+                }
+                if let Some(commands) = input.commands() {
+                    for range in &commands.slash {
+                        push_pills(range.clone(), colors.text_accent, &mut mention_pills);
+                    }
                 }
             }
         }

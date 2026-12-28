@@ -3,6 +3,14 @@
 Shows how much of your plan is used, in the bar at the bottom of the window
 and in the context popover: for example `5h 12%` and `Weekly 40%`.
 
+Click the ring next to the model for the popover. There the plugin also adds a
+section with what is not a limit:
+
+- Claude: Opus and Sonnet by themselves when the plan counts them, and extra
+  usage (`$12.40 of $50.00`);
+- ChatGPT: the plan and the credits left;
+- OpenRouter: spent today and this month, and what is left on the key.
+
 The app shows the limits of ChatGPT and Claude plans without this plugin, but
 only after an answer, because it reads them from the headers of the answer.
 This plugin asks the provider, so the numbers are there when a session opens,
@@ -28,6 +36,7 @@ For a project on another machine, copy `pi-extension.ts` to
 extensions to other machines.
 
 To show limits of another provider, write a pi extension that reports them the
-same way: see "Plan limits" in [docs/PLUGINS.md](../../../docs/PLUGINS.md).
+same way: see "Plan limits" and "Sections in the context popover" in
+[docs/PLUGINS.md](../../../docs/PLUGINS.md).
 
 By [danlinyu](https://github.com/danlinyu).

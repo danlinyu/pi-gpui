@@ -3,7 +3,9 @@
  *
  * Asks the provider of the model in use how much of the plan is used and
  * hands the answer to the app through `setStatus("pi-gpui:limits", ...)`. The
- * app shows it in the bar at the bottom and in the context popover.
+ * app shows it in the bar at the bottom and in the context popover. What is not
+ * a limit (the plan, credits, money spent) goes to a section of its own in the
+ * popover, through `setStatus("pi-gpui:section:usage-limits", ...)`.
  *
  * To ask, it sends the login or API key that pi has for that provider, to that
  * provider only (the addresses are in `PROVIDERS`). Nothing else is sent,
@@ -14,6 +16,7 @@
  * finished, at most once a minute.
  */
 const STATUS_KEY = "pi-gpui:limits";
+const SECTION_KEY = "pi-gpui:section:usage-limits";
 const TIMEOUT_MS = 8_000;
 const MIN_INTERVAL_MS = 60_000;
 
@@ -27,19 +30,38 @@ type PlanLimit = {
 	label?: string;
 };
 
+/** A line of the section in the popover. */
+type Row = { label: string; value: string };
+
+type Usage = { limits: PlanLimit[]; title: string; rows: Row[] };
+
 export default function (pi: any) {
 	const askedAt = new Map<string, number>();
+	/** The last answer of each provider. */
+	const known = new Map<string, Usage>();
+
+	const show = (ctx: any) => {
+		const provider = String(ctx.model?.provider);
+		const usage = known.get(provider);
+		if (usage) ctx.ui.setStatus(STATUS_KEY, JSON.stringify({ provider, limits: usage.limits }));
+		// Without a text the section goes away, as with a model of another provider.
+		const section = usage?.rows.length ? JSON.stringify({ title: usage.title, rows: usage.rows }) : undefined;
+		ctx.ui.setStatus(SECTION_KEY, section);
+	};
 
 	const refresh = async (ctx: any) => {
 		// Only the app reads this status; in a terminal it would be noise.
 		if (ctx.mode !== "rpc" || !ctx.model) return;
 		const model = ctx.model;
 		const provider = String(model.provider);
+		show(ctx);
 		if (Date.now() - (askedAt.get(provider) ?? 0) < MIN_INTERVAL_MS) return;
 		askedAt.set(provider, Date.now());
 		try {
-			const limits = await askProvider(model, ctx);
-			if (limits) ctx.ui.setStatus(STATUS_KEY, JSON.stringify({ provider, limits }));
+			const usage = await askProvider(model, ctx);
+			if (!usage) return;
+			known.set(provider, usage);
+			show(ctx);
 		} catch {
 			// Offline or a changed answer: the app keeps what it has.
 		}
@@ -52,35 +74,60 @@ export default function (pi: any) {
 }
 
 /** Where a provider says how much is used, and how to read it. */
-const PROVIDERS: Record<string, { url: string; parse: (json: any, model: string) => PlanLimit[] }> = {
+type Provider = {
+	url: string;
+	parse: (json: any, model: string) => PlanLimit[];
+	/** The section in the popover, for providers that say more than limits. */
+	title?: string;
+	rows?: (json: any) => Row[];
+};
+
+const PROVIDERS: Record<string, Provider> = {
 	"kimi-coding": { url: "https://api.kimi.com/coding/v1/usages", parse: parseKimiUsages },
-	anthropic: { url: "https://api.anthropic.com/api/oauth/usage", parse: parseAnthropicUsage },
-	"openai-codex": { url: "https://chatgpt.com/backend-api/wham/usage", parse: parseCodexUsage },
+	anthropic: {
+		url: "https://api.anthropic.com/api/oauth/usage",
+		parse: parseAnthropicUsage,
+		title: "Claude",
+		rows: anthropicRows,
+	},
+	"openai-codex": {
+		url: "https://chatgpt.com/backend-api/wham/usage",
+		parse: parseCodexUsage,
+		title: "ChatGPT",
+		rows: codexRows,
+	},
 	zai: { url: "https://api.z.ai/api/monitor/usage/quota/limit", parse: parseZaiUsage },
 	"zai-coding-cn": { url: "https://open.bigmodel.cn/api/monitor/usage/quota/limit", parse: parseZaiUsage },
 	minimax: { url: "https://api.minimax.io/v1/api/openplatform/coding_plan/remains", parse: parseMinimaxUsage },
 	"minimax-cn": { url: "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains", parse: parseMinimaxUsage },
-	openrouter: { url: "https://openrouter.ai/api/v1/key", parse: parseOpenRouterUsage },
+	openrouter: {
+		url: "https://openrouter.ai/api/v1/key",
+		parse: parseOpenRouterUsage,
+		title: "OpenRouter",
+		rows: openRouterRows,
+	},
 };
 
-/** The limits, or nothing when there is no way to ask. */
-async function askProvider(model: any, ctx: any): Promise<PlanLimit[] | undefined> {
+/** What is used, or nothing when there is no way to ask. */
+async function askProvider(model: any, ctx: any): Promise<Usage | undefined> {
 	const provider = PROVIDERS[model.provider];
 	if (!provider) return undefined;
 	// An API key of Anthropic has no plan.
 	if (model.provider === "anthropic" && !ctx.modelRegistry.isUsingOAuth(model)) return undefined;
 	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-	if (!auth?.ok || !auth.apiKey) return undefined;
+	const token = auth?.ok ? auth.apiKey || extractBearerToken(auth.headers) : undefined;
+	if (!token) return undefined;
 	// Only where pi sends this key anyway: behind a proxy it is not the provider's.
 	if (new URL(auth.baseUrl ?? model.baseUrl).host !== new URL(provider.url).host) return undefined;
 
 	const headers: Record<string, string> = {};
 	if (model.provider === "anthropic") headers["anthropic-beta"] = "oauth-2025-04-20";
 	if (model.provider === "openai-codex") {
-		const account = extractJwtAccountId(auth.apiKey);
+		const account = extractJwtAccountId(token);
 		if (account) headers["chatgpt-account-id"] = account;
 	}
-	return provider.parse(await get(provider.url, auth.apiKey, headers), model.id);
+	const json = await get(provider.url, token, headers);
+	return { limits: provider.parse(json, model.id), title: provider.title ?? "", rows: provider.rows?.(json) ?? [] };
 }
 
 async function get(url: string, token: string, headers: Record<string, string>): Promise<any> {
@@ -187,6 +234,26 @@ function parseAnthropicUsage(json: any): PlanLimit[] {
 	return limits;
 }
 
+function anthropicRows(json: any): Row[] {
+	const rows: Row[] = [];
+	// Some plans count a model on its own too.
+	for (const [slot, label] of [
+		[json?.seven_day_opus, "Opus, weekly"],
+		[json?.seven_day_sonnet, "Sonnet, weekly"],
+	]) {
+		const used = parseNumber(slot?.utilization);
+		if (used !== undefined) rows.push({ label, value: `${Math.round(clampPercent(used))}%` });
+	}
+	const extra = json?.extra_usage;
+	const spent = parseNumber(extra?.used_credits);
+	if (extra?.is_enabled && spent !== undefined) {
+		// In cents. No limit means the person did not set one.
+		const limit = parseNumber(extra.monthly_limit);
+		rows.push({ label: "Extra usage", value: dollars(spent / 100) + (limit ? ` of ${dollars(limit / 100)}` : "") });
+	}
+	return rows;
+}
+
 function parseCodexUsage(json: any): PlanLimit[] {
 	const limits: PlanLimit[] = [];
 	const rate = json?.rate_limit ?? json?.code_review_rate_limit;
@@ -206,6 +273,21 @@ function parseCodexUsage(json: any): PlanLimit[] {
 		});
 	}
 	return limits;
+}
+
+function codexRows(json: any): Row[] {
+	const rows: Row[] = [];
+	const plan = json?.plan_type;
+	if (typeof plan === "string" && plan) {
+		rows.push({ label: "Plan", value: plan.charAt(0).toUpperCase() + plan.slice(1) });
+	}
+	const credits = json?.credits;
+	const balance = parseNumber(credits?.balance);
+	if (credits?.unlimited) rows.push({ label: "Credits", value: "Unlimited" });
+	else if (credits?.has_credits && balance !== undefined) {
+		rows.push({ label: "Credits left", value: String(Math.round(balance * 100) / 100) });
+	}
+	return rows;
 }
 
 function parseZaiUsage(json: any): PlanLimit[] {
@@ -269,6 +351,34 @@ function parseOpenRouterUsage(json: any): PlanLimit[] {
 	const usage = parseNumber(data?.usage);
 	if (!limit || limit <= 0 || usage === undefined) return [];
 	return [{ windowMinutes: 0, label: "Key limit", usedPercent: clampPercent((usage / limit) * 100) }];
+}
+
+function openRouterRows(json: any): Row[] {
+	const data = json?.data ?? json;
+	const rows: Row[] = [];
+	for (const [value, label] of [
+		[data?.usage_daily, "Spent today"],
+		[data?.usage_monthly, "Spent this month"],
+		[data?.limit_remaining, "Left on this key"],
+	]) {
+		const amount = parseNumber(value);
+		if (amount !== undefined) rows.push({ label, value: dollars(amount) });
+	}
+	return rows;
+}
+
+function dollars(amount: number): string {
+	return `$${amount.toFixed(2)}`;
+}
+
+function extractBearerToken(headers: Record<string, string> | undefined): string | undefined {
+	if (!headers || typeof headers !== "object") return undefined;
+	for (const [key, value] of Object.entries(headers)) {
+		if (key.toLowerCase() !== "authorization" || typeof value !== "string") continue;
+		const match = value.trim().match(/^Bearer\s+(.+)$/i);
+		if (match?.[1]) return match[1].trim();
+	}
+	return undefined;
 }
 
 function extractJwtAccountId(token: string): string | undefined {

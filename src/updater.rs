@@ -785,7 +785,7 @@ fn newer_releases(releases: &Value, current: Version, suffix: &str) -> Vec<Relea
             })
         })
         .collect();
-    found.sort_by(|left, right| right.version.cmp(&left.version));
+    found.sort_by_key(|release| std::cmp::Reverse(release.version));
     found
 }
 

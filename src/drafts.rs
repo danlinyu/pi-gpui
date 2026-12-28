@@ -158,10 +158,15 @@ pub fn take_over(owner: &Owner, cx: &mut App) -> Option<Draft> {
 
 /// Keeps `draft` for `owner`; an empty one removes what was kept.
 pub fn set(owner: &Owner, draft: Draft, cx: &mut App) {
-    let store = cx.global_mut::<DraftStore>();
-    if !put(&mut store.drafts, owner, draft) {
-        return;
+    let changed = put(&mut cx.global_mut::<DraftStore>().drafts, owner, draft);
+    if changed {
+        schedule_save(cx);
     }
+}
+
+/// Counts the change and makes sure the save loop runs.
+fn schedule_save(cx: &mut App) {
+    let store = cx.global_mut::<DraftStore>();
     store.revision += 1;
     if std::mem::replace(&mut store.saving, true) {
         return;
@@ -234,7 +239,14 @@ pub fn set_file_edits(file: &Path, edits: Option<FileEdits>, cx: &mut App) {
 }
 
 pub fn remove(owner: &Owner, cx: &mut App) {
-    set(owner, Draft::default(), cx);
+    if !matches!(owner, Owner::File { .. }) {
+        set(owner, Draft::default(), cx);
+        return;
+    }
+    let changed = remove_entry(&mut cx.global_mut::<DraftStore>().drafts, owner);
+    if changed {
+        schedule_save(cx);
+    }
 }
 
 impl DraftStore {
@@ -258,8 +270,9 @@ impl DraftStore {
 /// Puts a draft at the end of the list. `false` when nothing changed.
 fn put(drafts: &mut Drafts, owner: &Owner, draft: Draft) -> bool {
     let position = drafts.iter().position(|(other, _)| other == owner);
-    if draft.text.trim().is_empty() {
-        return position.map(|position| drafts.remove(position)).is_some();
+    let blank = draft.text.trim().is_empty() && !matches!(owner, Owner::File { .. });
+    if blank {
+        return remove_entry(drafts, owner);
     }
     if let Some(position) = position {
         if drafts[position].1 == draft {
@@ -271,6 +284,15 @@ fn put(drafts: &mut Drafts, owner: &Owner, draft: Draft) -> bool {
     if drafts.len() > MAX_DRAFTS {
         drafts.remove(0);
     }
+    true
+}
+
+/// Removes the draft of `owner`. `false` when there was none.
+fn remove_entry(drafts: &mut Drafts, owner: &Owner) -> bool {
+    let Some(position) = drafts.iter().position(|(other, _)| other == owner) else {
+        return false;
+    };
+    drafts.remove(position);
     true
 }
 
@@ -501,6 +523,27 @@ mod tests {
         assert!(!put(&mut drafts, &session, draft("")));
         assert!(put(&mut drafts, &session, draft("hello")));
         assert!(!put(&mut drafts, &session, draft("hello")));
+        assert!(put(&mut drafts, &session, draft("  \n")));
+        assert!(drafts.is_empty());
+    }
+
+    #[test]
+    fn blank_file_edits_stay_until_removed() {
+        let file = Owner::File {
+            path: "/code/a.txt".into(),
+            disk: "d1".into(),
+        };
+        let mut drafts = Vec::new();
+        assert!(put(&mut drafts, &file, draft("")));
+        assert!(put(&mut drafts, &file, draft(" \n\t")));
+        let mut drafts = quit_and_start(&drafts, "blank-file");
+        assert_eq!(drafts, vec![(file.clone(), draft(" \n\t"))]);
+        assert!(remove_entry(&mut drafts, &file));
+        assert!(!remove_entry(&mut drafts, &file));
+        assert!(quit_and_start(&drafts, "blank-file-removed").is_empty());
+
+        let session = Owner::Session("/s/a.jsonl".into());
+        assert!(put(&mut drafts, &session, draft("text")));
         assert!(put(&mut drafts, &session, draft("  \n")));
         assert!(drafts.is_empty());
     }

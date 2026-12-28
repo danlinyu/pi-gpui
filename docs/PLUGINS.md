@@ -164,6 +164,24 @@ ctx.ui.setStatus("pi-gpui:limits", JSON.stringify({
 
 The [Usage limits plugin](../examples/plugins/usage-limits) is a complete example. It asks the providers with the login pi has, which the app itself never does.
 
+### Sections in the context popover
+
+The popover that opens from the ring next to the model shows the context, the prompt cache, plan limits and the session's totals. A pi extension can add a section of its own:
+
+```ts
+ctx.ui.setStatus("pi-gpui:section:my-plugin", JSON.stringify({
+  title: "Claude",
+  rows: [
+    { label: "Extra usage", value: "$12.40 of $50.00" },
+    { label: "Opus, weekly", value: "38%" },
+  ],
+}));
+```
+
+After `pi-gpui:section:` comes a name of your own, so sections of several plugins stand next to each other, sorted by that name. `value` is text or a number and can be left out. The first 12 rows are shown. Each report replaces the one before; `ctx.ui.setStatus("pi-gpui:section:my-plugin", undefined)` takes the section away. It belongs to the session whose pi reported it, and it is gone when pi restarts until the extension reports again (`session_start` is a good moment).
+
+In a terminal pi shows such a status as text, so report only when `ctx.mode === "rpc"`. The [Usage limits plugin](../examples/plugins/usage-limits) does this for Claude, ChatGPT and OpenRouter.
+
 ### Settings
 
 A plugin declares its settings in the manifest; the Settings page shows them in a group named after the plugin, and settings.json stores them as top-level `"<plugin id>.<key>"` values (`"remote-mcp.port": 7319`), so they can be edited by hand like any other setting.

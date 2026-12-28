@@ -230,10 +230,7 @@ pub(crate) fn find_mentions(text: &str) -> Vec<Range<usize>> {
 /// closing brackets that balance an opening bracket inside the path
 /// (e.g. `@app/[id]` keeps `]`, whereas `(@src/chat.rs)` drops `)`).
 fn trim_trailing_punctuation(mut token: &str) -> &str {
-    loop {
-        let Some(last) = token.chars().next_back() else {
-            break;
-        };
+    while let Some(last) = token.chars().next_back() {
         let strip = match last {
             '.' | ',' | ';' | ':' | '!' | '?' => true,
             ')' => token.matches(')').count() > token.matches('(').count(),

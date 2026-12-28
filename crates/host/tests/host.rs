@@ -511,6 +511,35 @@ fn the_same_start_twice_is_one_pi() {
 }
 
 #[test]
+fn two_starts_at_once_make_one_pi() {
+    let server = Server::new(&[]);
+    let mut first = server.connect();
+    let mut second = server.connect();
+    let start = server.pi(Some("/s/one.jsonl"));
+    // Both ask before either reads an answer, so both reach the daemon.
+    let one = first.request("pi.start", start.clone());
+    let two = second.request("pi.start", start);
+    let first_answer = first.answer(one);
+    let second_answer = second.answer(two);
+    assert!(first_answer["error"].is_null(), "{first_answer}");
+    assert!(second_answer["error"].is_null(), "{second_answer}");
+    let pi = first_answer["ok"]["pi"].as_u64().unwrap();
+    assert_eq!(second_answer["ok"]["pi"].as_u64(), Some(pi));
+    let existing = [
+        first_answer["ok"]["existing"].as_bool(),
+        second_answer["ok"]["existing"].as_bool(),
+    ];
+    assert!(existing.contains(&Some(false)), "{existing:?}");
+    assert!(existing.contains(&Some(true)), "{existing:?}");
+    let pis = first.ask("pi.list", json!({}))["pis"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(pis.len(), 1);
+    assert_eq!(pis[0]["pi"].as_u64(), Some(pi));
+}
+
+#[test]
 fn an_open_question_waits_for_the_app() {
     let server = Server::new(&[("PI_GPUI_HOST_IDLE_PI_MS", 300)]);
     let mut client = server.connect();

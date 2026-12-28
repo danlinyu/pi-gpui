@@ -705,23 +705,22 @@ fn start(
 ) -> Result<(), Failure> {
     let session = params["session"].as_str().map(str::to_string);
     let key = params["key"].as_str().map(str::to_string);
-    let held = {
-        let mut state = daemon.lock();
-        loop {
-            let same = state.pis.iter().find(|(_, pi)| {
-                pi.ended.is_none()
-                    && ((key.is_some() && pi.key == key)
-                        || (session.is_some() && pi.session == session))
-            });
-            match same {
-                None => break None,
-                Some((id, pi)) if pi.input.is_some() => break Some(*id),
-                // It is closing (a reload): let it finish writing first.
-                Some(_) => state = daemon.wait(state),
-            }
+    let mut state = daemon.lock();
+    let held = loop {
+        let same = state.pis.iter().find(|(_, pi)| {
+            pi.ended.is_none()
+                && ((key.is_some() && pi.key == key)
+                    || (session.is_some() && pi.session == session))
+        });
+        match same {
+            None => break None,
+            Some((id, pi)) if pi.input.is_some() => break Some(*id),
+            // It is closing (a reload): let it finish writing first.
+            Some(_) => state = daemon.wait(state),
         }
     };
     if let Some(id) = held {
+        drop(state);
         return attach(daemon, connection, request, &json!({ "pi": id }));
     }
     let cwd = files::path(&params["cwd"])?;
@@ -765,45 +764,42 @@ fn start(
         }
         // The sender is gone: a closed stdin asks pi to shut down.
     });
-    let id = {
-        let mut state = daemon.lock();
-        let id = state.next_id();
-        state.unused_since = None;
-        // The app may be gone already; then nobody shows this pi yet.
-        let shown_by = state
-            .connections
-            .get(&connection)
-            .is_some_and(|connection| !connection.closed)
-            .then_some(connection);
-        state.pis.insert(
-            id,
-            Pi {
-                key,
-                cwd: cwd.display().to_string(),
-                session,
-                input: Some(input),
-                child: child.clone(),
-                output: VecDeque::new(),
-                output_bytes: 0,
-                newest: 0,
-                shown_by,
-                sent: 0,
-                accepted: 0,
-                running: false,
-                questions: Vec::new(),
-                answer: Vec::new(),
-                answer_bytes: 0,
-                ended: None,
-                closed: false,
-                idle_since: Instant::now(),
-            },
-        );
-        let answer = json!({ "id": request, "ok": {
-            "pi": id, "accepted": 0, "newest": 0, "existing": false, "current": [],
-        } });
-        state.reply(connection, &Frame::Response(&answer.to_string()));
-        id
-    };
+    let id = state.next_id();
+    state.unused_since = None;
+    // The app may be gone already; then nobody shows this pi yet.
+    let shown_by = state
+        .connections
+        .get(&connection)
+        .is_some_and(|connection| !connection.closed)
+        .then_some(connection);
+    state.pis.insert(
+        id,
+        Pi {
+            key,
+            cwd: cwd.display().to_string(),
+            session,
+            input: Some(input),
+            child: child.clone(),
+            output: VecDeque::new(),
+            output_bytes: 0,
+            newest: 0,
+            shown_by,
+            sent: 0,
+            accepted: 0,
+            running: false,
+            questions: Vec::new(),
+            answer: Vec::new(),
+            answer_bytes: 0,
+            ended: None,
+            closed: false,
+            idle_since: Instant::now(),
+        },
+    );
+    let answer = json!({ "id": request, "ok": {
+        "pi": id, "accepted": 0, "newest": 0, "existing": false, "current": [],
+    } });
+    state.reply(connection, &Frame::Response(&answer.to_string()));
+    drop(state);
     daemon.changed.notify_all();
     let errors = thread::spawn(move || last_lines(stderr));
     let daemon = daemon.clone();

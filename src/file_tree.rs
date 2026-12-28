@@ -143,6 +143,15 @@ impl FilesPanel {
         self.workspace.as_deref()
     }
 
+    /// `false` when no menu is open.
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.menu.take().is_some();
+        if open {
+            cx.notify();
+        }
+        open
+    }
+
     /// Follows the active session's project.
     pub fn set_workspace(&mut self, workspace: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.workspace == workspace {

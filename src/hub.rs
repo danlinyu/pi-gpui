@@ -19,7 +19,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::chat::{ChatEvent, ChatStatus, ChatView, DetailsExpanded, TreePreviewHeight};
-use crate::diff::{DiffEvent, DiffPanel};
+use crate::diff::{DiffEvent, DiffPanel, SplitChanges, widened};
 use crate::dock::{DockSide, Docks, PanelKind};
 use crate::drafts;
 use crate::file_tree::{FilesEvent, FilesPanel};
@@ -662,6 +662,7 @@ pub struct HubView {
     focus_handle: FocusHandle,
     plugins: Entity<PluginRegistry>,
     _plugin_subscriptions: Vec<Subscription>,
+    _popup_keys: Subscription,
     _prompt_task: Task<()>,
     _open_task: Task<()>,
     /// The projects whose pi is checked before their open sessions get a
@@ -758,6 +759,11 @@ impl HubView {
         cx.set_global(TreePreviewHeight(
             state_path.as_deref().and_then(load_tree_preview_height),
         ));
+        cx.set_global(SplitChanges(
+            state_path.as_deref().is_some_and(load_split_changes),
+        ));
+        cx.observe_global::<SplitChanges>(|this: &mut Self, cx| this.save(cx))
+            .detach();
         // Set when a drag of the preview in a session tree ends.
         cx.observe_global::<TreePreviewHeight>(|this: &mut Self, cx| this.save(cx))
             .detach();
@@ -835,6 +841,21 @@ impl HubView {
                     this.refresh_files(cx);
                     this.refresh_visible_file_changes(cx);
                 }
+                DiffEvent::Widen { window_width } => {
+                    let side = this.docks.side_of(PanelKind::Diff);
+                    let other = match side {
+                        DockSide::Left => DockSide::Right,
+                        DockSide::Right => DockSide::Left,
+                    };
+                    let has_pane = this.file_tabs_placement == FileTabsPlacement::Pane
+                        && !this.file_tabs.is_empty();
+                    let pane = if has_pane { FILE_PANE_MIN_WIDTH } else { 0. };
+                    let room = window_width - this.shown_dock_width(other) - MAIN_MIN_WIDTH - pane;
+                    let dock = this.docks.dock_mut(side);
+                    dock.width = widened(dock.width, room.min(side.max_width()));
+                    // The choice of two columns saves the state right after.
+                    cx.notify();
+                }
             },
         )
         .detach();
@@ -868,6 +889,23 @@ impl HubView {
             }
         })
         .detach();
+        // Menus and popovers do not take the focus. Esc reaches them before the
+        // field under them, where it would stop pi.
+        let hub = cx.weak_entity();
+        let own_window = window.window_handle();
+        let popup_keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let keystroke = &event.keystroke;
+            if keystroke.key != "escape"
+                || keystroke.modifiers.modified()
+                || window.window_handle() != own_window
+            {
+                return;
+            }
+            let closed = hub.update(cx, |this, cx| this.close_popup(window, cx));
+            if closed.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
         let mut this = Self {
             workspaces: Vec::new(),
             active_chat: None,
@@ -934,6 +972,7 @@ impl HubView {
             focus_handle: cx.focus_handle(),
             plugins,
             _plugin_subscriptions: plugin_subscriptions,
+            _popup_keys: popup_keys,
             _prompt_task: Task::ready(()),
             _open_task: Task::ready(()),
             reloading: HashSet::new(),
@@ -2785,6 +2824,7 @@ impl HubView {
         let state = json!({
             "version": 1,
             "expandDetails": cx.global::<DetailsExpanded>().expanded,
+            "splitChanges": cx.global::<SplitChanges>().0,
             "treePreviewHeight": cx.global::<TreePreviewHeight>().0,
             "docks": self.docks.to_json(),
             "filePaneWidth": self.file_pane_width,
@@ -6574,6 +6614,43 @@ impl HubView {
         cx.notify();
     }
 
+    /// Closes the menu or popover that is open. `false` when there is none.
+    fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let menu = [
+            self.session_menu.take().is_some(),
+            self.project_menu.take().is_some(),
+            self.panel_menu.take().is_some(),
+            self.app_menu.take().is_some(),
+        ];
+        if menu.contains(&true) {
+            cx.notify();
+            return true;
+        }
+        if self.update_popover.is_some() {
+            self.close_update_popover(cx);
+            return true;
+        }
+        if self.docks.is_visible(PanelKind::Files)
+            && self
+                .files_panel
+                .update(cx, |panel, cx| panel.close_menu(cx))
+        {
+            return true;
+        }
+        let file = self
+            .visible_file()
+            .and_then(|path| self.file_tabs.iter().find(|tab| tab.path == path));
+        if let Some(tab) = file
+            && tab.view.update(cx, |view, cx| view.close_popup(cx))
+        {
+            return true;
+        }
+        match self.shown_tab() {
+            ShownTab::Chat(chat) => chat.update(cx, |chat, cx| chat.close_popup(window, cx)),
+            _ => false,
+        }
+    }
+
     fn close_update_popover(&mut self, cx: &mut Context<Self>) {
         self.machine_panel = None;
         if self.update_popover.take().is_some() {
@@ -6708,20 +6785,19 @@ impl HubView {
             .id("pi-version")
             .min_w(px(0.))
             .gap(px(6.))
-            .child(Indicator::dot(if untested {
-                Color::Warning
+            .child(if untested {
+                Icon::new(IconName::Info)
+                    .size(IconSize::XSmall)
+                    .color(Color::Warning)
+                    .into_any_element()
             } else {
-                Color::Success
-            }))
+                Indicator::dot(Color::Success).into_any_element()
+            })
             .child(
-                Label::new(if untested {
-                    t!("piup-not-tested-chip", version = installation.version)
-                } else {
-                    format!("pi {}", installation.version)
-                })
-                .size(LabelSize::Small)
-                .color(Color::Muted)
-                .truncate(),
+                Label::new(format!("pi {}", installation.version))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate(),
             )
             .when(untested, |this| {
                 this.tooltip(Tooltip::text(t!(
@@ -7599,6 +7675,9 @@ impl Render for HubView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let corners = crate::window_frame::content_corners(window);
         let viewport_width = f32::from(window.viewport_size().width);
+        let diff_width = self.docks.dock(self.docks.side_of(PanelKind::Diff)).width;
+        self.diff_panel
+            .update(cx, |panel, _| panel.set_width(diff_width));
         if let Some(provider) = self.pending_login.take() {
             self.show_providers(provider, window, cx);
         }
@@ -8100,6 +8179,14 @@ fn load_expand_details(path: &Path) -> bool {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|state| state["expandDetails"].as_bool())
+        .unwrap_or(false)
+}
+
+fn load_split_changes(path: &Path) -> bool {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|state| state["splitChanges"].as_bool())
         .unwrap_or(false)
 }
 

@@ -284,6 +284,8 @@ chat-bash-already-running = 已有一条 Shell 命令正在运行，请先按 Es
 chat-bash-cancelled = 命令已取消。
 chat-bash-exit-code = 退出代码 { $code }
 chat-run-shell-command = 运行 Shell 命令
+chat-shell-input = Shell 命令，pi 能看到输出
+chat-shell-input-private = Shell 命令，pi 看不到
 chat-stop = 停止
 chat-compact-context = 压缩上下文
 chat-attach-files = 附加文件或文件夹
@@ -535,6 +537,9 @@ changes-git-diff-failed = git diff 失败：{ $error }
 changes-none = 与 HEAD 相比没有更改。
 changes-title = 工作区与 HEAD 的差异
 changes-refresh = 刷新
+changes-unified = 统一
+changes-split = 分栏
+changes-split-needs-room = 面板太窄，无法分两栏显示
 changes-could-not-run-git = 无法运行 git：{ $error }
 changes-git-exited-with = git 已退出：{ $status }
 changes-review-add-comment = 在此行添加审查意见
@@ -726,7 +731,6 @@ login-logout-failed = pi auth logout 失败
 
 ## pi's version, and updates of pi and its extensions
 
-piup-not-tested-chip = pi { $version } · 尚未测试
 piup-not-tested-tooltip = 本应用测试过的 pi 最高为 { $major }.{ $minor }.x。应该可以正常使用；请检查应用更新。
 piup-works = 可与这个版本的 Pi GPUI 配合使用。
 piup-not-tested = 尚未与本应用一起测试（测试到 { $major }.{ $minor }.x）。应该可以正常使用；如果出问题，请检查应用更新。

@@ -10,7 +10,8 @@
 //!   plan limits from provider response headers;
 //! - any pi extension that reports plan limits under [`LIMITS_KEY`] (see
 //!   `docs/PLUGINS.md`). The app itself never asks a provider: that takes the
-//!   person's login.
+//!   person's login;
+//! - sections of their own that extensions add under [`SECTION_KEY`].
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,6 +22,11 @@ use serde_json::Value;
 pub(super) const STATUS_KEY: &str = "pi-gpui:usage";
 /// The `setStatus` key other extensions report plan limits under.
 pub(super) const LIMITS_KEY: &str = "pi-gpui:limits";
+/// Other extensions add a section to the popover under this and a name of
+/// their own.
+pub(super) const SECTION_KEY: &str = "pi-gpui:section:";
+/// The popover is for a glance: what does not fit is left out.
+const SECTION_ROWS: usize = 12;
 const DEFAULT_RESERVE_TOKENS: u64 = 16_384;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -126,6 +132,35 @@ impl Reported {
             provider: value["provider"].as_str()?.to_string(),
             limits: PlanLimit::parse_list(&value["limits"]),
         })
+    }
+}
+
+/// A section an extension adds to the popover.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Section {
+    pub title: String,
+    /// What it is and its value, which can be empty.
+    pub rows: Vec<(String, String)>,
+}
+
+impl Section {
+    /// `None` without a title or anything to show under it.
+    pub fn parse(text: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        let line = |value: &Value| match value {
+            Value::String(text) => text.split_whitespace().collect::<Vec<_>>().join(" "),
+            Value::Number(number) => number.to_string(),
+            _ => String::new(),
+        };
+        let title = line(&value["title"]);
+        let rows: Vec<_> = value["rows"]
+            .as_array()?
+            .iter()
+            .map(|row| (line(&row["label"]), line(&row["value"])))
+            .filter(|(label, _)| !label.is_empty())
+            .take(SECTION_ROWS)
+            .collect();
+        (!title.is_empty() && !rows.is_empty()).then_some(Self { title, rows })
     }
 }
 
@@ -375,6 +410,37 @@ mod tests {
         assert_eq!(names, ["Credits", "5h"]);
         assert_eq!(reported.limits[0].used_percent, 100.);
         assert_eq!(Reported::parse("Limits: 5%"), None);
+    }
+
+    #[test]
+    fn a_section_from_an_extension_parses() {
+        let section = Section::parse(
+            r#"{ "title": " Claude\nMax ", "rows": [
+                { "label": "Extra usage", "value": "$12.40 of $50" },
+                { "label": "Seats", "value": 3 },
+                { "label": "Paused" },
+                { "value": "no label" }
+            ] }"#,
+        )
+        .expect("valid section");
+        assert_eq!(section.title, "Claude Max");
+        let row = |label: &str, value: &str| (label.to_string(), value.to_string());
+        assert_eq!(
+            section.rows,
+            [
+                row("Extra usage", "$12.40 of $50"),
+                row("Seats", "3"),
+                row("Paused", "")
+            ]
+        );
+
+        let many = vec![serde_json::json!({ "label": "x" }); 40];
+        let long = serde_json::json!({ "title": "Long", "rows": many }).to_string();
+        assert_eq!(Section::parse(&long).unwrap().rows.len(), SECTION_ROWS);
+
+        assert_eq!(Section::parse(r#"{ "title": "Empty", "rows": [] }"#), None);
+        assert_eq!(Section::parse(r#"{ "rows": [{ "label": "x" }] }"#), None);
+        assert_eq!(Section::parse("Claude: 5%"), None);
     }
 
     #[test]

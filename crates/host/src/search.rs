@@ -131,7 +131,7 @@ pub fn search_files(
     display: Display,
     cancel: &AtomicBool,
 ) -> Results {
-    files.sort_by(|left, right| right.2.cmp(&left.2));
+    files.sort_by_key(|file| std::cmp::Reverse(file.2));
 
     let mut results = Results::default();
     for (workspace, path, modified) in files {

@@ -298,6 +298,8 @@ chat-bash-already-running = Команда оболонки вже викону�
 chat-bash-cancelled = Команду скасовано.
 chat-bash-exit-code = Завершено з кодом { $code }
 chat-run-shell-command = Виконати команду оболонки
+chat-shell-input = Команда оболонки, pi побачить вивід
+chat-shell-input-private = Команда оболонки, pi її не побачить
 chat-stop = Зупинити
 chat-compact-context = Стиснути контекст
 chat-attach-files = Прикріпити файли або папки
@@ -584,6 +586,9 @@ changes-git-diff-failed = git diff завершився з помилкою: { $
 changes-none = Змін відносно HEAD немає.
 changes-title = Робоче дерево відносно HEAD
 changes-refresh = Оновити
+changes-unified = Разом
+changes-split = Поруч
+changes-split-needs-room = Для двох колонок панель завузька
 changes-could-not-run-git = не вдалося запустити git: { $error }
 changes-git-exited-with = git завершився: { $status }
 changes-review-add-comment = Додати коментар рев'ю до цього рядка
@@ -783,7 +788,6 @@ login-logout-failed = pi auth logout завершився з помилкою
 
 ## pi's version, and updates of pi and its extensions
 
-piup-not-tested-chip = pi { $version } · ще не перевірено
 piup-not-tested-tooltip = Застосунок перевірено з pi до { $major }.{ $minor }.x. Має працювати; перевірте оновлення застосунку.
 piup-works = Працює з цією версією Pi GPUI.
 piup-not-tested = Із цим застосунком ще не перевірено (перевірено до { $major }.{ $minor }.x). Має працювати; якщо щось зламається, перевірте оновлення застосунку.

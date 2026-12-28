@@ -298,6 +298,8 @@ chat-bash-already-running = Каманда абалонкі ўжо выконв�
 chat-bash-cancelled = Каманда скасавана.
 chat-bash-exit-code = Завершана з кодам { $code }
 chat-run-shell-command = Выканаць каманду абалонкі
+chat-shell-input = Каманда абалонкі, pi ўбачыць вывад
+chat-shell-input-private = Каманда абалонкі, pi яе не ўбачыць
 chat-stop = Спыніць
 chat-compact-context = Сціснуць кантэкст
 chat-attach-files = Прымацаваць файлы або папкі
@@ -584,6 +586,9 @@ changes-git-diff-failed = git diff завяршыўся з памылкай: { $
 changes-none = Змен адносна HEAD няма.
 changes-title = Працоўнае дрэва адносна HEAD
 changes-refresh = Абнавіць
+changes-unified = Разам
+changes-split = Побач
+changes-split-needs-room = Для дзвюх калонак панэль завузкая
 changes-could-not-run-git = не ўдалося запусціць git: { $error }
 changes-git-exited-with = git завяршыўся: { $status }
 changes-review-add-comment = Дадаць каментарый рэўю да гэтага радка
@@ -783,7 +788,6 @@ login-logout-failed = pi auth logout завяршыўся з памылкай
 
 ## pi's version, and updates of pi and its extensions
 
-piup-not-tested-chip = pi { $version } · яшчэ не правераны
 piup-not-tested-tooltip = Праграма праверана з pi да { $major }.{ $minor }.x. Павінна працаваць; праверце абнаўленні праграмы.
 piup-works = Працуе з гэтай версіяй Pi GPUI.
 piup-not-tested = З гэтай праграмай яшчэ не правераны (праверана да { $major }.{ $minor }.x). Павінна працаваць; калі нешта зламаецца, праверце абнаўленні праграмы.

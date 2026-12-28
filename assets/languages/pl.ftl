@@ -298,6 +298,8 @@ chat-bash-already-running = Polecenie powłoki już działa. Najpierw naciśnij 
 chat-bash-cancelled = Polecenie anulowane.
 chat-bash-exit-code = Zakończono z kodem { $code }
 chat-run-shell-command = Uruchom polecenie powłoki
+chat-shell-input = Polecenie powłoki, pi zobaczy wynik
+chat-shell-input-private = Polecenie powłoki, pi go nie zobaczy
 chat-stop = Zatrzymaj
 chat-compact-context = Skompresuj kontekst
 chat-attach-files = Załącz pliki lub foldery
@@ -583,6 +585,9 @@ changes-git-diff-failed = git diff nie powiódł się: { $error }
 changes-none = Brak zmian względem HEAD.
 changes-title = Drzewo robocze względem HEAD
 changes-refresh = Odśwież
+changes-unified = Zintegrowany
+changes-split = Podzielony
+changes-split-needs-room = Panel jest za wąski na dwie kolumny
 changes-could-not-run-git = nie udało się uruchomić git: { $error }
 changes-git-exited-with = git zakończył działanie: { $status }
 changes-review-add-comment = Dodaj komentarz recenzji do tej linii
@@ -787,7 +792,6 @@ login-logout-failed = pi auth logout nie powiódł się
 
 ## pi's version, and updates of pi and its extensions
 
-piup-not-tested-chip = pi { $version } · jeszcze nietestowany
 piup-not-tested-tooltip = Aplikację testowano z pi do { $major }.{ $minor }.x. Powinno działać; sprawdź uaktualnienia aplikacji.
 piup-works = Działa z tą wersją Pi GPUI.
 piup-not-tested = Jeszcze nietestowany z tą aplikacją (testowano do { $major }.{ $minor }.x). Powinno działać; jeśli coś się zepsuje, sprawdź uaktualnienia aplikacji.

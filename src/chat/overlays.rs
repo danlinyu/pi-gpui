@@ -624,7 +624,11 @@ fn hint(keys: &'static str, label: String) -> AnyElement {
 impl ChatView {
     /// A small ring filled to the share of the context window in use; a click
     /// opens the usage popover.
-    pub(super) fn render_usage_ring(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_usage_ring(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let stats = self.usage_stats.as_ref()?;
         let colors = cx.theme().colors.clone();
         let fraction = stats.context_fraction().unwrap_or(0.);
@@ -692,7 +696,9 @@ impl ChatView {
             })
             .child(ring);
 
-        let popover = self.usage_open.then(|| self.render_usage_popover(cx));
+        let popover = self
+            .usage_open
+            .then(|| self.render_usage_popover(window, cx));
         Some(
             div()
                 .relative()
@@ -729,7 +735,7 @@ impl ChatView {
                 .is_some_and(|at| used >= at - 0.05)
     }
 
-    fn render_usage_popover(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_usage_popover(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let stats = self.usage_stats.clone().unwrap_or_default();
         let extra = self.usage_extra.clone().unwrap_or_default();
@@ -851,6 +857,33 @@ impl ChatView {
             sections.push(section(children).into_any_element());
         }
 
+        // What extensions add.
+        for added in self.usage_sections.values() {
+            let mut children = vec![title(added.title.clone())];
+            children.extend(added.rows.iter().map(|(label, value)| {
+                h_flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(
+                        div().flex_none().max_w(relative(0.6)).child(
+                            Label::new(label.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                    )
+                    .child(
+                        div().min_w(px(0.)).text_right().child(
+                            Label::new(value.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                    )
+                    .into_any_element()
+            }));
+            sections.push(section(children).into_any_element());
+        }
+
         // The last answer written while the session is open.
         if let Some(speed) = self.last_speed {
             sections.push(
@@ -907,7 +940,10 @@ impl ChatView {
 
         v_flex()
             .id("usage-popover")
-            .w(px(300.))
+            .w(ui_px(300., cx))
+            // Extensions can add more than a small window has room for.
+            .max_h(window.viewport_size().height - px(24.))
+            .overflow_y_scroll()
             .p(px(14.))
             .rounded(px(10.))
             .border_1()

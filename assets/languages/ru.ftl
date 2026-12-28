@@ -298,6 +298,8 @@ chat-bash-already-running = Команда оболочки уже выполн�
 chat-bash-cancelled = Команда отменена.
 chat-bash-exit-code = Завершено с кодом { $code }
 chat-run-shell-command = Выполнить команду оболочки
+chat-shell-input = Команда оболочки, pi увидит вывод
+chat-shell-input-private = Команда оболочки, pi её не увидит
 chat-stop = Остановить
 chat-compact-context = Сжать контекст
 chat-attach-files = Прикрепить файлы или папки
@@ -584,6 +586,9 @@ changes-git-diff-failed = git diff завершился с ошибкой: { $er
 changes-none = Изменений относительно HEAD нет.
 changes-title = Рабочее дерево относительно HEAD
 changes-refresh = Обновить
+changes-unified = Вместе
+changes-split = Рядом
+changes-split-needs-room = Для двух колонок панель слишком узкая
 changes-could-not-run-git = не удалось запустить git: { $error }
 changes-git-exited-with = git завершился: { $status }
 changes-review-add-comment = Добавить комментарий к этой строке
@@ -783,7 +788,6 @@ login-logout-failed = pi auth logout завершился с ошибкой
 
 ## pi's version, and updates of pi and its extensions
 
-piup-not-tested-chip = pi { $version } · ещё не проверен
 piup-not-tested-tooltip = Приложение проверено с pi до { $major }.{ $minor }.x. Должно работать; проверьте обновления приложения.
 piup-works = Работает с этой версией Pi GPUI.
 piup-not-tested = С этим приложением ещё не проверен (проверено до { $major }.{ $minor }.x). Должно работать; если что-то сломается, проверьте обновления приложения.

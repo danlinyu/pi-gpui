@@ -109,7 +109,7 @@ pub fn list(
     display: Display,
 ) -> Vec<SessionSummary> {
     let mut candidates = files_in(&directories(workspace, launches));
-    candidates.sort_by(|left, right| right.1.cmp(&left.1));
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     candidates
         .into_iter()
         .filter_map(|(path, modified)| {
@@ -226,10 +226,7 @@ pub fn message_text(message: &Value) -> String {
 pub fn split_skill_blocks(text: &str) -> (Vec<&str>, &str) {
     let mut names = Vec::new();
     let mut rest = text;
-    loop {
-        let Some(after) = rest.trim_start().strip_prefix("<skill name=\"") else {
-            break;
-        };
+    while let Some(after) = rest.trim_start().strip_prefix("<skill name=\"") {
         let (Some(name_end), Some(block_end)) = (after.find('"'), after.find("\n</skill>")) else {
             break;
         };

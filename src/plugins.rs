@@ -850,8 +850,8 @@ impl PluginRegistry {
         };
         let mut pixels = decoded.into_rgba8();
         // GPUI textures are BGRA.
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
         }
         let frame = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]));
         let call_id = SharedString::from(call_id.to_string());

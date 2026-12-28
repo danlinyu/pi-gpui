@@ -13,8 +13,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, ElementId, Entity, EventEmitter, Focusable, FontWeight, HighlightStyle,
-    Hsla, MouseButton, ScrollHandle, StyledText, Subscription, Task, Window, div, px,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, Focusable, FontWeight, Global,
+    HighlightStyle, Hsla, MouseButton, ScrollHandle, StyledText, Subscription, Task, Window, div,
+    px,
 };
 
 use crate::chat::Submit;
@@ -32,6 +33,26 @@ use review::{
     format_review_prompt, load_ship_info, pair_split_rows, run_hunk_action, short_branch_name,
 };
 
+/// Saved preference: show side-by-side Split diff when the panel has room.
+pub struct SplitChanges(pub bool);
+
+impl Global for SplitChanges {}
+
+const SPLIT_MIN_WIDTH: f32 = 480.;
+const SPLIT_WIDTH: f32 = 640.;
+
+pub fn widened(now: f32, room: f32) -> f32 {
+    if room < SPLIT_MIN_WIDTH {
+        return now;
+    }
+    now.max(SPLIT_WIDTH.min(room))
+}
+
+fn split_chosen(cx: &App) -> bool {
+    cx.try_global::<SplitChanges>()
+        .is_some_and(|choice| choice.0)
+}
+
 /// Lines drawn per file; the rest is summarized. Keeps a huge generated
 /// file from building thousands of elements.
 const MAX_LINES_PER_FILE: usize = 1_500;
@@ -46,6 +67,10 @@ pub enum DiffEvent {
     AskAgent(String),
     /// A git write operation (stage, discard, commit) changed repository state.
     Changed,
+    /// Widen the Changes dock when Split view is selected in a narrow dock.
+    Widen {
+        window_width: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +194,8 @@ pub struct DiffPanel {
     state: State,
     /// Unified or side-by-side split diff rendering.
     view_mode: DiffViewMode,
+    /// Last rendered panel width, in logical pixels.
+    width: f32,
     /// Uncommitted working-tree changes or full branch diff vs base branch.
     scope: DiffScope,
     /// A refresh is in flight while the previous result stays on screen.
@@ -221,6 +248,7 @@ impl DiffPanel {
             workspace: None,
             state: State::NoProject,
             view_mode: DiffViewMode::Unified,
+            width: SPLIT_WIDTH,
             scope: DiffScope::WorkingTree,
             refreshing: false,
             busy: false,
@@ -363,11 +391,27 @@ impl DiffPanel {
         self.refresh(cx);
     }
 
-    fn set_view_mode(&mut self, mode: DiffViewMode, cx: &mut Context<Self>) {
-        if self.view_mode == mode {
-            return;
+    pub fn set_width(&mut self, width: f32) {
+        self.width = width;
+    }
+
+    fn effective_view_mode(&self, cx: &App) -> DiffViewMode {
+        let split = split_chosen(cx) || self.view_mode == DiffViewMode::Split;
+        if split && self.width >= SPLIT_MIN_WIDTH {
+            DiffViewMode::Split
+        } else {
+            DiffViewMode::Unified
+        }
+    }
+
+    fn set_view_mode(&mut self, mode: DiffViewMode, window: &Window, cx: &mut Context<Self>) {
+        if mode == DiffViewMode::Split && self.width < SPLIT_MIN_WIDTH {
+            cx.emit(DiffEvent::Widen {
+                window_width: f32::from(window.viewport_size().width),
+            });
         }
         self.view_mode = mode;
+        cx.set_global(SplitChanges(mode == DiffViewMode::Split));
         cx.notify();
     }
 
@@ -1371,7 +1415,7 @@ impl DiffPanel {
             .map(|line| line.text.replace('\t', "    "))
             .collect();
         let highlights = line_highlights(&file.path, shown, &texts, &colors.syntax);
-        let rows: Vec<AnyElement> = match self.view_mode {
+        let rows: Vec<AnyElement> = match self.effective_view_mode(cx) {
             DiffViewMode::Unified => {
                 self.render_unified_lines(root, full_path, file, shown, &texts, &highlights, cx)
             }
@@ -2232,8 +2276,8 @@ impl Render for DiffPanel {
                                     this.bg(colors.ghost_element_selected)
                                 })
                                 .tooltip(Tooltip::text(t!("changes-view-unified-tooltip")))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.set_view_mode(DiffViewMode::Unified, cx)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_view_mode(DiffViewMode::Unified, window, cx)
                                 }))
                                 .child(
                                     Label::new(t!("changes-view-unified"))
@@ -2258,8 +2302,8 @@ impl Render for DiffPanel {
                                     this.bg(colors.ghost_element_selected)
                                 })
                                 .tooltip(Tooltip::text(t!("changes-view-split-tooltip")))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.set_view_mode(DiffViewMode::Split, cx)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_view_mode(DiffViewMode::Split, window, cx)
                                 }))
                                 .child(
                                     Label::new(t!("changes-view-split"))

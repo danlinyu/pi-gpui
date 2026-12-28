@@ -27,6 +27,7 @@ pub enum ButtonStyle {
 pub enum TintColor {
     Accent,
     Error,
+    Success,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,6 +95,16 @@ impl ButtonStyle {
                 active: colors.info_background.blend(colors.info.opacity(0.28)),
                 border: Some(colors.info.opacity(0.35)),
             },
+            ButtonStyle::Tinted(TintColor::Success) => StyleColors {
+                background: colors.success_background,
+                hover: colors
+                    .success_background
+                    .blend(colors.success.opacity(0.15)),
+                active: colors
+                    .success_background
+                    .blend(colors.success.opacity(0.28)),
+                border: Some(colors.success.opacity(0.35)),
+            },
             ButtonStyle::Tinted(TintColor::Error) => StyleColors {
                 background: colors.error_background,
                 hover: colors.error_background.blend(colors.error.opacity(0.15)),
@@ -150,6 +161,7 @@ impl ButtonLike {
         match self.style {
             ButtonStyle::Tinted(TintColor::Accent) => Some(Color::Accent),
             ButtonStyle::Tinted(TintColor::Error) => Some(Color::Error),
+            ButtonStyle::Tinted(TintColor::Success) => Some(Color::Success),
             _ => None,
         }
     }

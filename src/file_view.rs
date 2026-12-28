@@ -597,6 +597,12 @@ impl FileView {
         });
     }
 
+    /// Closes the menu over the text. `false` when there is none.
+    pub fn close_popup(&mut self, cx: &mut Context<Self>) -> bool {
+        self.selection
+            .update(cx, TextSelection::dismiss_markdown_menu)
+    }
+
     /// Brings a 1-based line into view and marks its number. A tab that was
     /// open already may show an older text, so the file is read again first.
     pub fn go_to_line(&mut self, line: u32, cx: &mut Context<Self>) {

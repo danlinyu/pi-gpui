@@ -10,6 +10,7 @@
 //! then does what pi does for the one at the start, and puts each skill's
 //! instructions before the message.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::SharedString;
@@ -220,6 +221,41 @@ pub(super) fn matching(commands: &[SlashCommand], query: &str) -> Vec<usize> {
     ranked.into_iter().map(|(_, index)| index).collect()
 }
 
+/// Where `text` names commands that will run: the word it starts with, and
+/// skills anywhere. Only whole names count, so `/tmp/x` stays plain text.
+pub(super) fn named_ranges(text: &str, commands: &[SlashCommand]) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut position = 0;
+    for word in text.split_inclusive(char::is_whitespace) {
+        let start = position;
+        position += word.len();
+        let Some(name) = word.trim_end().strip_prefix('/') else {
+            continue;
+        };
+        let is_first = text[..start].trim().is_empty();
+        let name = match name.strip_prefix("skill:") {
+            // A comma or a bracket after it belongs to the sentence.
+            Some(skill) => &name[.."skill:".len() + skill_name(skill).len()],
+            None => name,
+        };
+        let known = commands.iter().any(|command| {
+            command.name.as_ref() == name && (is_first || command.source == Source::Skill)
+        });
+        if known {
+            ranges.push(start..start + 1 + name.len());
+        }
+    }
+    ranges
+}
+
+/// The skill's name at the start of `text`: letters, digits and hyphens.
+fn skill_name(text: &str) -> &str {
+    let end = text
+        .find(|character: char| !character.is_ascii_alphanumeric() && !"-_".contains(character))
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
 /// Skills named in `message` as `/skill:name`, in order and each once.
 fn mentioned_skills<'a>(message: &str, commands: &'a [SlashCommand]) -> Vec<&'a SlashCommand> {
     let mut mentioned: Vec<&SlashCommand> = Vec::new();
@@ -227,15 +263,10 @@ fn mentioned_skills<'a>(message: &str, commands: &'a [SlashCommand]) -> Vec<&'a 
         let Some(rest) = word.strip_prefix("/skill:") else {
             continue;
         };
-        // A name is letters, digits and hyphens; a comma or a bracket after
-        // it belongs to the sentence.
-        let name: String = rest
-            .chars()
-            .take_while(|character| character.is_ascii_alphanumeric() || "-_".contains(*character))
-            .collect();
+        // A comma or a bracket after it belongs to the sentence.
+        let name = skill_name(rest);
         let skill = commands.iter().find(|command| {
-            command.source == Source::Skill
-                && command.name.strip_prefix("skill:") == Some(name.as_str())
+            command.source == Source::Skill && command.name.strip_prefix("skill:") == Some(name)
         });
         if let Some(skill) = skill
             && !mentioned.iter().any(|known| known.name == skill.name)
@@ -372,6 +403,28 @@ mod tests {
         assert!(names(5, "tmp/file").is_empty());
         // At the start everything matches as before.
         assert_eq!(names(0, "co")[..3], ["compact", "copy", "skill:commit"]);
+    }
+
+    #[test]
+    fn whole_command_names_are_marked() {
+        let mut commands = builtin();
+        commands.push(skill("commit", None));
+        let named = |text: &str| -> Vec<String> {
+            named_ranges(text, &commands)
+                .into_iter()
+                .map(|range| text[range].to_string())
+                .collect()
+        };
+        assert_eq!(named("/compact keep the API"), ["/compact"]);
+        assert_eq!(named("  /tree"), ["/tree"]);
+        assert_eq!(
+            named("почини, then /skill:commit, and\n(/skill:commit) /skill:commit"),
+            ["/skill:commit", "/skill:commit"]
+        );
+        // Half a name, a path, and an app command that is not at the start.
+        assert!(named("/comp").is_empty());
+        assert!(named("/tmp/x and /compact").is_empty());
+        assert!(named("/skill:nope /").is_empty());
     }
 
     #[test]

@@ -307,6 +307,8 @@ chat-bash-already-running = A shell command is already running. Press Esc to sto
 chat-bash-cancelled = Command cancelled.
 chat-bash-exit-code = Exited with code { $code }
 chat-run-shell-command = Run shell command
+chat-shell-input = Shell command, pi sees the output
+chat-shell-input-private = Shell command, hidden from pi
 chat-stop = Stop
 chat-compact-context = Compact context
 chat-attach-files = Attach files or folders
@@ -584,6 +586,9 @@ changes-git-diff-failed = git diff failed: { $error }
 changes-none = No changes against HEAD.
 changes-title = Working tree against HEAD
 changes-refresh = Refresh
+changes-unified = Unified
+changes-split = Split
+changes-split-needs-room = Two columns need a wider panel
 changes-could-not-run-git = could not run git: { $error }
 changes-git-exited-with = git exited with { $status }
 changes-review-add-comment = Add review comment on this line
@@ -785,7 +790,6 @@ login-logout-failed = pi auth logout failed
 
 ## pi's version, and updates of pi and its extensions
 
-piup-not-tested-chip = pi { $version } · not tested yet
 piup-not-tested-tooltip = This app was tested with pi up to { $major }.{ $minor }.x. It should work; check for app updates.
 piup-works = Works with this version of Pi GPUI.
 piup-not-tested = Not tested with this app yet (tested up to { $major }.{ $minor }.x). It should work; if something breaks, check for app updates.

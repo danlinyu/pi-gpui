@@ -69,7 +69,7 @@ pub fn search(
     if found.len() > 1 {
         results
             .sessions
-            .sort_by(|left, right| right.modified.cmp(&left.modified));
+            .sort_by_key(|session| std::cmp::Reverse(session.modified));
     }
     for session in &mut results.sessions {
         if session.title.is_empty() {

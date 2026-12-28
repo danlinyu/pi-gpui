@@ -63,6 +63,11 @@ mod tests {
     /// the source with its whitespace collapsed. A call that stands twice in
     /// a file is listed twice, each with its own reason.
     const NOT_UI_PX: &[(&str, &str, &str)] = &[
+        (
+            "src/chat/overlays.rs",
+            ".max_h(window.viewport_size().height - px(24.))",
+            "the height limit of the usage popover, which scrolls",
+        ),
         // Scaled, through a value that came from `ui_px`.
         (
             "src/ui/label.rs",

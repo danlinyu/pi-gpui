@@ -294,6 +294,8 @@ chat-bash-already-running = シェルコマンドが実行中です。先に Esc
 chat-bash-cancelled = コマンドをキャンセルしました。
 chat-bash-exit-code = 終了コード { $code } で終了
 chat-run-shell-command = シェルコマンドを実行
+chat-shell-input = シェルコマンド（出力は pi に見えます）
+chat-shell-input-private = シェルコマンド（pi には見えません）
 chat-stop = 停止
 chat-compact-context = コンテキストを圧縮
 chat-attach-files = ファイルまたはフォルダを添付
@@ -559,6 +561,9 @@ changes-git-diff-failed = git diff に失敗しました: { $error }
 changes-none = HEAD に対する変更はありません。
 changes-title = HEAD に対する作業ツリー
 changes-refresh = 更新
+changes-unified = 統合
+changes-split = 分割
+changes-split-needs-room = 2 列で表示するにはパネルの幅が足りません
 changes-could-not-run-git = git を実行できませんでした: { $error }
 changes-git-exited-with = git が終了しました（{ $status }）
 changes-review-add-comment = この行にレビューコメントを追加
@@ -753,7 +758,6 @@ login-logout-failed = pi の認証ログアウトに失敗しました
 
 ## pi のバージョン、pi と拡張機能の更新
 
-piup-not-tested-chip = pi { $version } · 未検証
 piup-not-tested-tooltip = このアプリは pi { $major }.{ $minor }.x まで検証されています。動くはずですが、アプリの更新を確認してください。
 piup-works = このバージョンの Pi GPUI で動作します。
 piup-not-tested = このアプリではまだ検証されていません（{ $major }.{ $minor }.x まで検証済み）。動くはずですが、何か壊れたらアプリの更新を確認してください。

@@ -41,7 +41,7 @@ use crate::remote_path;
 use crate::selectable::{SelectableText, SelectionEvent, TextSelection};
 use crate::session_links::{self, KnownProjects, LinkSpec, LinkState, SessionLinkRule};
 use crate::sessions;
-use crate::text_input::{self, TextInput};
+use crate::text_input::{self, Commands, TextInput};
 use crate::ui::AnimationTicker;
 use crate::ui::prelude::*;
 use file_target::{FileTarget, FoundTarget};
@@ -433,6 +433,14 @@ fn parse_shell_command(message: &str) -> Option<ShellCommand<'_>> {
         command,
         exclude_from_context,
     })
+}
+
+/// Where the `!` or `!!` of a shell command is, from the first one typed.
+fn shell_prefix(message: &str) -> Option<std::ops::Range<usize>> {
+    let start = message.len() - message.trim_start().len();
+    let rest = &message[start..];
+    let marks = if rest.starts_with("!!") { 2 } else { 1 };
+    rest.starts_with('!').then(|| start..start + marks)
 }
 
 /// A message that waits until pi is done.
@@ -870,6 +878,8 @@ pub struct ChatView {
     usage_extra: Option<usage::Extra>,
     /// Plan limits from an extension the person installed.
     reported_limits: Option<usage::Reported>,
+    /// Sections extensions add to the usage popover, by their status key.
+    usage_sections: BTreeMap<String, usage::Section>,
     /// Free tokens below which pi compacts, `None` when auto-compaction is off.
     compaction_reserve: Option<u64>,
     _reserve_task: Task<()>,
@@ -1095,6 +1105,7 @@ impl ChatView {
             usage_stats: None,
             usage_extra: None,
             reported_limits: None,
+            usage_sections: BTreeMap::new(),
             compaction_reserve: None,
             _reserve_task: Task::ready(()),
             usage_open: false,
@@ -1512,6 +1523,8 @@ impl ChatView {
         self.navigating = None;
         self.answer_clock = None;
         self.last_speed = None;
+        // The new pi may not have the extension that added them.
+        self.usage_sections.clear();
         self.tree = None;
         self.log_viewer = None;
         self.model_picker = None;
@@ -1981,12 +1994,6 @@ impl ChatView {
 
     fn cancel_run(&mut self, _: &CancelRun, _window: &mut Window, cx: &mut Context<Self>) {
         if self.composer.read(cx).is_ime_composing_or_just_committed() {
-            return;
-        }
-        if self
-            .selection
-            .update(cx, TextSelection::dismiss_markdown_menu)
-        {
             return;
         }
         // Esc first dismisses the question pi waits on, then stops the run.
@@ -2808,6 +2815,20 @@ impl ChatView {
             }
         });
         cx.notify();
+    }
+
+    /// Closes the popover or menu over the chat. `false` when there is none.
+    pub fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.usage_open {
+            self.close_usage(cx);
+            return true;
+        }
+        if self.model_picker.is_some() {
+            self.close_model_picker(window, cx);
+            return true;
+        }
+        self.selection
+            .update(cx, TextSelection::dismiss_markdown_menu)
     }
 
     fn close_usage(&mut self, cx: &mut Context<Self>) {
@@ -4150,6 +4171,16 @@ impl ChatView {
                 self.reported_limits = record["statusText"]
                     .as_str()
                     .and_then(usage::Reported::parse);
+            }
+            "setStatus" => {
+                let key = record["statusKey"].as_str().unwrap_or_default();
+                if key.starts_with(usage::SECTION_KEY) {
+                    let text = record["statusText"].as_str();
+                    match text.and_then(usage::Section::parse) {
+                        Some(section) => self.usage_sections.insert(key.to_string(), section),
+                        None => self.usage_sections.remove(key),
+                    };
+                }
             }
             // Other statuses, setWidget, setTitle: no UI for them yet.
             _ => {}
@@ -5702,6 +5733,23 @@ impl ChatView {
         let text_now = self.composer.read(cx).text();
         let has_text = !text_now.trim().is_empty();
         let is_shell_input = parse_shell_command(&text_now).is_some();
+        let shell = shell_prefix(&text_now);
+        let shell_note = shell.as_ref().map(|marks| {
+            if marks.len() == 2 {
+                t!("chat-shell-input-private")
+            } else {
+                t!("chat-shell-input")
+            }
+        });
+        let commands = Commands {
+            slash: match shell {
+                Some(_) => Vec::new(),
+                None => slash::named_ranges(&text_now, &self.slash_commands),
+            },
+            shell,
+        };
+        self.composer
+            .update(cx, |composer, _| composer.set_commands(text_now, commands));
         let stoppable = self.running || self.running_bash.is_some();
 
         let queue_key =
@@ -5818,7 +5866,9 @@ impl ChatView {
                         IconName::ArrowUp
                     },
                 )
-                .style(if has_text && ready {
+                .style(if is_shell_input && ready {
+                    ButtonStyle::Tinted(TintColor::Success)
+                } else if has_text && ready {
                     ButtonStyle::Tinted(TintColor::Accent)
                 } else {
                     ButtonStyle::Filled
@@ -5826,7 +5876,10 @@ impl ChatView {
                 .size(ButtonSize::Medium)
                 .disabled(!has_text || !ready)
                 .loading(self.pending_prompt && !self.running)
-                .tooltip(Tooltip::with_keys(send_tooltip, "Enter"))
+                .tooltip(Tooltip::with_keys(
+                    send_tooltip,
+                    composer_keys::send_label(cx),
+                ))
                 .on_click(cx.listener(|this, _, window, cx| this.submit(&Submit, window, cx))),
             );
 
@@ -5873,12 +5926,11 @@ impl ChatView {
                             .w_full()
                             .rounded(px(8.))
                             .border_1()
-                            .border_color(if is_shell_input {
-                                colors.warning
-                            } else if focused {
-                                colors.border_focused
-                            } else {
-                                colors.border
+                            .border_color(match (shell_note.is_some(), focused) {
+                                (true, true) => colors.success.opacity(0.7),
+                                (true, false) => colors.success.opacity(0.4),
+                                (false, true) => colors.border_focused,
+                                (false, false) => colors.border,
                             })
                             .bg(colors.panel_background)
                             .when(!ready, |this| this.opacity(0.6))
@@ -5899,7 +5951,7 @@ impl ChatView {
                                             .gap(px(2.))
                                             .child(self.render_model_chip(cx))
                                             .child(self.render_mode_chip(cx))
-                                            .children(self.render_usage_ring(cx))
+                                            .children(self.render_usage_ring(window, cx))
                                             .child(
                                                 div()
                                                     .when(ready, |this| {
@@ -5941,6 +5993,16 @@ impl ChatView {
                                                     )),
                                             ),
                                     )
+                                    .when_some(shell_note, |this, note| {
+                                        this.child(
+                                            div().min_w(px(0.)).child(
+                                                Label::new(note)
+                                                    .size(LabelSize::XSmall)
+                                                    .color(Color::Success)
+                                                    .truncate(),
+                                            ),
+                                        )
+                                    })
                                     .child(actions),
                             ),
                     ),
@@ -7212,6 +7274,15 @@ mod tests {
         // A history that shrank while browsing never yields an index past its end.
         assert_eq!(step_history_index(Some(5), 3, -1), Some(2));
         assert_eq!(step_history_index(Some(5), 3, 1), None);
+    }
+
+    #[test]
+    fn a_shell_command_is_marked_from_its_first_character() {
+        assert_eq!(shell_prefix("!"), Some(0..1));
+        assert_eq!(shell_prefix(" !ls"), Some(1..2));
+        assert_eq!(shell_prefix("!!ls !"), Some(0..2));
+        assert_eq!(shell_prefix("done!"), None);
+        assert_eq!(shell_prefix(""), None);
     }
 
     #[test]
